@@ -92,7 +92,7 @@ for (const theme of ["light", "dark"]) {
     await expect(page.getByTestId("history-stage-table")).toContainText("34");
     await page.keyboard.press("Escape");
     // v5 段 6: 距離は一覧の上の切り替えで選び、「すべて」で外す
-    await page.locator("#histDist").selectOption("70");
+    await page.locator("#noteSeg [data-key=dist][data-val='70']").click();
     await expect(group).toHaveCount(0);
     await expect(page.getByTestId("history-row")).toHaveCount(2);
     await page.locator('#noteSeg button[data-kind="all"]').click();
@@ -137,7 +137,7 @@ test("a filtered group labels its visible subtotal and excludes unmatched stages
 }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   const before = await seed(page, false, true);
-  await page.locator("#histDist").selectOption("70");
+  await page.locator("#noteSeg [data-key=dist][data-val='70']").click();
   const group = page.getByTestId("history-round");
   await expect(group.locator("summary")).toContainText("4距離のうち 2距離");
   await expect(group.locator(".historyRoundTotal")).toHaveText("17表示分の合計");

@@ -326,7 +326,8 @@ assert(scripts.includes("scoreAt(a.x, a.y, s.faceD, s.faceType, activeArrowR(s))
   const free = cardApi.scorecardHtml({ dist: 70, faceD: 122, faceType: "single", round: "free", perEnd: 6, ends: Array.from({ length: 6 }, () => end([9, 9, 9, 9, 9, 9])) }, { final: true });
   assert(free.includes("小計 1〜36射") && free.includes("合計 36射"), "Free-practice subtotal / final total failed");
   const row = cardApi.curRowHtml(shot.slice(0, 4), 6, 3, 1, { faceType: "single" });
-  assert((row.match(/data-i="/g) || []).length === 4 && /data-i="0"[^>]*aria-label="1射目 M"/.test(row) && /data-i="1" aria-pressed="true"/.test(row) && row.includes("is-next") && />27<\/div><\/div>$/.test(row), "Current-end slot row (shot order) failed");
+  assert((row.match(/data-i="/g) || []).length === 4 && /data-i="0"[^>]*aria-label="1射目 M"/.test(row) && /data-i="1" aria-pressed="true"/.test(row) && !row.includes("is-next") && />27<\/div><\/div>$/.test(row), "Current-end slot row (shot order, no is-next while editing) failed");
+  assert(cardApi.curRowHtml(shot.slice(0, 4), 6, 3, -1, { faceType: "single" }).includes("is-next"), "Current-end slot row must mark next slot when not editing");
   assert(!/公式|公認/.test(card + fullCard + indoor + free), "Scorecard must not call itself official");
   /* 段 3: 得点キーはその的で付く点だけ。点数だけ直すと manual / auto が付き、自動採点と同じ点を選ぶか動かすと外れる */
   const ids = (ft) => cardApi.scoreKeyDefs(ft).map((k) => k.id).join(" ");

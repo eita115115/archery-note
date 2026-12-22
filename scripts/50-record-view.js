@@ -8,6 +8,8 @@ let ui = {
   editEnd: -1 /* 記録中: 開いて直している確定済みエンド（-1 = なし） */,
   recPausedId: null /* 「中断」で離れた記録の id。再読み込みで消え、記録画面へ戻る */,
   recMsg: "",
+  deletedArrow: null, // この画面で直前に外した矢。記録やエンドが入れ替わったら無効
+
   sightSel: { setupId: null, dist: 70 },
   gearSel: null /* 弓具 > セッティング で表示しているセッティングの id（null は記録に使っているもの） */,
   histOpen: null,
@@ -22,6 +24,7 @@ let ui = {
   recordMode: "practice",
   freshArrow: -1,
   freshTimer: 0,
+  activeFlushTimer: 0,
   recScreen: "home" /* 記録タブ（記録していないとき）: "home" 待機画面 / "conditions" 記録の条件 */,
   startMode: null /* 待機画面と記録の条件で選んでいる入力方法。null は settings.lastInputMode */,
 };
@@ -469,7 +472,7 @@ function beginRecording(c) {
     wx: c.wx || "",
     note: c.note || "",
     windDir: c.windDir || "",
-    windSpeed: c.windSpeed || "",
+    windSpeed: c.windSpeed == null ? "" : String(c.windSpeed),
     round: c.round || "free",
     purpose: ui.recordMode || "practice",
     inputMode,
@@ -517,6 +520,9 @@ function bindInputModeSeg(id, onChange) {
       }),
   );
 }
+function homeConditionHtml(c, quota) {
+  return `<span class="homeDistance"><b>${esc(c.dist)}</b>m</span><span>・${esc(faceLabel(c))}</span>${quota ? `<span>・${quota}射</span>` : ""}`;
+}
 /* 開始の帯。last が無ければ既定の条件を出す */
 function homeStartBandHtml(last) {
   const c = startConditionFrom(last);
@@ -526,14 +532,14 @@ function homeStartBandHtml(last) {
   const label = !last ? "記録の条件" : c.mdef ? "前回と同じラウンド" : "前回と同じ条件";
   const cond = c.mdef
     ? esc(c.mdef.label)
-    : `${esc(c.dist)}m・${esc(faceLabel(c))}${quota ? `・${quota}射` : ""}`;
+    : homeConditionHtml(c, quota);
   const parts = [];
   if (c.mdef) parts.push(`最初の距離 ${esc(c.dist)}m・${esc(faceLabel(c))}から`);
   else if (quota) parts.push(`${c.perEnd}射×${Math.ceil(quota / c.perEnd)}エンド`);
   else parts.push(`自由練習・1エンド ${c.perEnd}射`);
   parts.push(setup ? esc(setup.name) : "セッティング未指定");
   if (setup) parts.push(mk && hasSightInput(mk.v) ? `サイト ${esc(sightValueText(mk.v))}` : "サイト 記録なし");
-  return `<section class="band startBand" data-testid="home-start-band" aria-label="記録を始める">
+  return `<section class="band startBand homeHero" data-testid="home-start-band" aria-label="記録を始める">
     <div class="l">${label}</div>
     <div class="c" id="quickStartMeta">${cond}</div>
     <div class="m">${parts.join("・")}</div>
@@ -548,9 +554,9 @@ function homeStartBandHtml(last) {
 function homePausedBandHtml(s) {
   const all = sessionArrows(s);
   const quota = scorecardPlan(s).quota;
-  return `<section class="band startBand" data-testid="record-paused" aria-label="記録の途中">
+  return `<section class="band startBand homeHero" data-testid="record-paused" aria-label="記録の途中">
     <div class="l">${s._edit ? "編集の途中です" : "記録の途中です"}</div>
-    <div class="c">${esc(s.dist)}m・${esc(faceLabel(s))}${quota ? `・${quota}射` : ""}</div>
+    <div class="c">${homeConditionHtml(s, quota)}</div>
     <div class="m">${fmtMDW(s.date)}・${s.ends.length}エンド確定・${all.length}射・${sumScores(all)}点。ここまでは保存されています。</div>
     <div class="btnRow"><button type="button" class="btn pri" id="recResume" data-testid="record-resume">記録を再開する</button></div>
     <p class="basis">途中の記録があります。再開して終えると、次の記録を始められます。</p>
@@ -558,10 +564,10 @@ function homePausedBandHtml(s) {
 }
 /* 初回（記録も弓具も無く、まだ条件を選んでいない）。帯が「最初の条件を選ぶ」になる */
 function homeFirstRunBandHtml() {
-  return `<section class="band startBand onboard" data-testid="onboard-welcome" aria-label="最初の条件を選ぶ">
+  return `<section class="band startBand homeHero onboard" data-testid="onboard-welcome" aria-label="最初の条件を選ぶ">
     <div class="l">最初の条件を選ぶ</div>
-    <div class="c">距離と的を選んで記録を始めます</div>
-    <div class="m">的をタップした位置、または点数だけで記録できます。記録はこの端末の中だけに保存されます。</div>
+    <div class="c">${homeConditionHtml(startConditionFrom(null), null)}</div>
+    <div class="m">距離と的は変えられます。矢の位置も点数も、この端末の中だけに保存されます。</div>
     <div class="btnRow">
       <button type="button" class="btn sec" id="obDemo">架空のデモデータで試す</button>
       <button type="button" class="btn pri" id="obStart" data-testid="record-conditions">条件を選ぶ</button>
@@ -603,22 +609,27 @@ function sessionBigTotalHtml(sess, cls) {
   return `<div class="bigNum${cls ? " " + cls : ""}" data-testid="session-total">${total}${quota ? `<small>/ ${quota * perfectScoreValue(sess)}</small>` : ""}</div>`;
 }
 /* エンドごとの合計の棒。最も高いエンドに色を付ける。13エンド以上は2段以上に分ける */
-function endStripHtml(sess) {
-  const tots = ((sess && sess.ends) || []).map(sumScores);
-  if (!tots.length) return "";
-  const lo = Math.min(...tots),
-    hi = Math.max(...tots);
-  const rows = Math.ceil(tots.length / 12);
-  const per = Math.ceil(tots.length / rows);
-  const cell = (v, i) =>
-    `<div${v === hi ? ' class="hi"' : ""} data-end="${i}"><b>${v}</b><i style="height:${Math.round(8 + ((v - lo) / (hi - lo || 1)) * 30)}px"></i><span>${i + 1}</span></div>`;
-  let h = "";
-  for (let r = 0; r * per < tots.length; r++)
-    h += `<div class="strip" style="grid-template-columns:repeat(${per},1fr)">${tots
-      .slice(r * per, (r + 1) * per)
-      .map((v, i) => cell(v, r * per + i))
-      .join("")}</div>`;
-  return `<div data-testid="end-strip" role="group" aria-label="エンドごとの合計">${h}</div>`;
+function endStripHtml(sess, previous) {
+  const totals = sess.ends.map(sumScores);
+  if (!totals.length) return "";
+  const mean = anMean(totals);
+  const high = Math.max(...totals);
+  // 平均の上下を同じ縮尺で描く。全エンドが同点なら基準線だけ。
+  const span = Math.max(1, ...totals.map((v) => Math.abs(v - mean)));
+  const per = Math.ceil(totals.length / Math.ceil(totals.length / 12));
+  const cell = (v, i) => {
+    const d = v - mean;
+    const h = (Math.abs(d) / span) * 50;
+    return `<div${v === high ? ' class="hi"' : ""} data-end="${i}" aria-label="第${i + 1}エンド ${v}点、平均から${signedText(d, 1)}点">
+      <b>${v}</b><span class="deltaTrack"><i style="height:${h.toFixed(2)}%;${d < 0 ? "top" : "bottom"}:50%"></i></span><span>${i + 1}</span></div>`;
+  };
+  let bars = "";
+  for (let i = 0; i < totals.length; i += per)
+    bars += `<div class="deltaRow" style="grid-template-columns:repeat(${per},minmax(0,1fr))">${totals.slice(i, i + per).map((v, j) => cell(v, i + j)).join("")}</div>`;
+  const diff = previous ? sumScores(sess.ends.flat()) - sumScores(previous.ends.flat()) : null;
+  return `<div class="homeDelta" data-testid="end-strip" role="group" aria-label="エンドごとの合計">
+    <div class="deltaLegend"><span>平均線 ${mean.toFixed(1)}点</span>${previous ? `<span class="deltaBadge">同じ条件の${fmtMD(previous.date)}比 <b>${signedText(diff)}点</b></span>` : ""}</div>
+    ${bars}</div>`;
 }
 /* 合計点の推移（折れ線）。破線は平均。幅は画面に合わせて決め、文字は 13px のまま縮めない */
 function totalsLineChartHtml(vals, labels, meanVal) {
@@ -689,14 +700,14 @@ function homeTrendHtml(ref) {
     <p class="basis">${fmtDateRange(shown[0].date, shown[shown.length - 1].date)}の ${cond}。破線は平均です。${shown.length < 8 ? "まだ回数が少ないので、上がり下がりは言えません。" : ""}</p>
   </section>`;
 }
-function homeLastPracticeHtml(ref) {
+function homeLastPracticeHtml(ref, previous) {
   const all = ref.ends.flat();
   const per = scorecardPlan(ref).per;
   return `<section class="vsec" data-testid="home-last">
     <div class="vsecH"><h2>前回の練習</h2><span class="aside">${fmtMDW(ref.date)}・${esc(ref.dist)}m・${all.length}射</span></div>
     <div class="bigRow">${sessionBigTotalHtml(ref)}<button type="button" class="txtBtn" id="homeLastOpen" data-testid="home-last-open">スコア表を見る</button></div>
     ${sessionFigsHtml(ref, "avg")}
-    ${endStripHtml(ref)}
+    ${endStripHtml(ref, previous)}
     <p class="basis">エンドごとの合計（${per}射、${per * perfectScoreValue(ref)}点満点）。いちばん高いエンドに色が付いています。${sessionHasPos(ref) ? "" : "点数だけの記録です。"}</p>
   </section>`;
 }
@@ -740,8 +751,9 @@ function renderRecordHome(m) {
     : firstRun
       ? homeFirstRunBandHtml()
       : homeStartBandHtml(recent[0] || null);
+  const previous = ref && recent.find((s) => s !== ref && trSameCondition(s, ref, { matchArrows: true }));
   const history = ref
-    ? `${homeLastPracticeHtml(ref)}
+    ? `${homeLastPracticeHtml(ref, previous)}
       ${homeTrendHtml(ref)}
       <section class="vsec" data-testid="home-recent">
         <div class="vsecH"><h2>最近の練習</h2><button type="button" class="txtBtn" id="homeNotes">ノートで見る</button></div>
@@ -751,7 +763,11 @@ function renderRecordHome(m) {
         <div class="vsecH"><h2>前回の練習</h2><span class="aside">0回</span></div>
         <div class="empty"><b>練習の記録はまだありません</b>1回記録して終了すると、ここに合計・エンドごとの点数・同じ条件の推移が出ます。</div>
       </section>`;
-  m.innerHTML = `${band}${homeGoalLineHtml()}${paused || firstRun ? "" : featureHintHtml()}${history}`;
+  m.innerHTML = `<div class="homeGrid">
+    <div class="homeLaunch">${band}${homeGoalLineHtml()}</div>
+    <div class="homeHistory">${history}</div>
+    ${paused || firstRun ? "" : featureHintHtml()}
+  </div>`;
   if (!paused && !firstRun) bindFeatureHint();
   const on = (id, fn) => {
     const el = $(id);
@@ -790,7 +806,7 @@ function renderRecordHome(m) {
   document
     .querySelectorAll('[data-testid="home-recent-row"]')
     .forEach((b) => (b.onclick = () => openHistDetail(b.dataset.id)));
-  if (typeof SuperRangeUI !== "undefined") SuperRangeUI.mountHome(m, { paused, firstRun });
+  if (typeof SuperRangeUI !== "undefined") SuperRangeUI.mountHome(m, paused ? db.active : recent[0]);
 }
 /* ---------- 記録の条件（全画面。docs/design/v5/design.md 4.1・試作 #start） ----------
    記録タブの「条件を変える」から開く。タブと画面名の行は隠す（style.css: html.subscreen）。
@@ -2230,7 +2246,7 @@ function curRowHtml(arr, per, endNo, sel, o) {
   const cells = Array.from({ length: cols }, (_, i) => {
     const a = arr[i];
     if (!a)
-      return `<div class="slot${i === arr.length && !opt.locked ? " is-next" : ""}"><span class="ord" aria-hidden="true">${i + 1}</span></div>`;
+      return `<div class="slot${sel < 0 && i === arr.length && !opt.locked ? " is-next" : ""}"><span class="ord" aria-hidden="true">${i + 1}</span></div>`;
     const placed = arrowHasPos(a);
     const manual = arrowIsManual(a);
     /* 位置のない矢は右上に「なし」（枠が狭く「位置なし」は入らない。読み上げは「位置なし」）。
@@ -2408,7 +2424,14 @@ function renderActive(m) {
     </section>
     <div class="ruler" id="recRuler" aria-hidden="true"></div>
     ${targetHtml}
+    <div class="recControls">
+    <aside class="recDeskPanel" id="recDeskPanel" aria-label="矢と風の情報"></aside>
     <div class="miniCard" id="recCard" data-testid="active-scorecard"></div>
+    <div class="recUndoBar" id="recUndoBar" hidden>
+      <span id="recUndoText" aria-live="polite"></span>
+      <button class="txtBtn" type="button" id="recRestore" data-testid="active-restore">元に戻す</button>
+      <button class="txtBtn" type="button" id="recDismiss" aria-label="削除のお知らせを閉じる">${icon("del")}</button>
+    </div>
     <div class="srOnly" id="arrowAnnounce" aria-live="polite" aria-atomic="true" data-testid="active-announce"></div>
     <div class="curEnd">
       <div class="curCap" id="curCap" hidden></div>
@@ -2416,20 +2439,21 @@ function renderActive(m) {
     </div>
     <div class="editBar" id="nudge">
       <div class="ttl"><span id="nudgeTitle"></span><span class="desc" id="nudgeDesc"></span></div>
-      <div class="editLinks">
-        <button type="button" class="txtBtn" id="scoreOnlyOpen" data-testid="active-score-override" aria-haspopup="dialog">点数だけ直す</button>
-        <button type="button" class="txtBtn" id="shotMetaOpen" aria-haspopup="dialog">理由・矢番号</button>
-      </div>
       <div class="nudgeRow">
         <div class="nudgeKeys" role="group" aria-label="選択中の矢の微調整">
-          ${step.map(([k, g, name]) => `<button type="button" class="btn ghost" data-n="${k}" aria-label="選択中の矢を${name}に微調整">${g}</button>`).join("")}
           <button type="button" class="btn danger" data-n="del" aria-label="選択中の矢を削除">削除</button>
+          ${step.map(([k, g, name]) => `<button type="button" class="btn ghost" data-n="${k}" aria-label="選択中の矢を${name}に微調整">${g}</button>`).join("")}
+        </div>
+        <div class="editLinks">
+          <button type="button" class="txtBtn" id="scoreOnlyOpen" data-testid="active-score-override" aria-haspopup="dialog">点数だけ直す</button>
+          <button type="button" class="txtBtn" id="shotMetaOpen" aria-haspopup="dialog">理由・矢番号</button>
         </div>
         <button type="button" class="btn" id="nudgeDone">完了</button>
       </div>
     </div>
     ${keysHtml}
     <div class="dockRow t2" id="activeActionDock" data-testid="active-action-dock"></div>
+    </div>
   </div>`;
   if (scoreMode) {
     /* 的がないので拡大鏡の固定レイヤーは片づけるだけ */
@@ -2455,6 +2479,11 @@ function renderActive(m) {
     ui.editEnd = -1;
     render();
   };
+  $("#recRestore").onclick = restoreDeletedArrow;
+  $("#recDismiss").onclick = () => {
+    ui.deletedArrow = null;
+    $("#recUndoBar").hidden = true;
+  };
   $("#bMenu").onclick = () => openActiveMenu();
   $("#shotMetaOpen").onclick = () => openShotMetaSheet();
   $("#scoreOnlyOpen").onclick = () => openScoreOverrideSheet();
@@ -2472,6 +2501,7 @@ function renderActive(m) {
 function confirmActiveEnd() {
   const s = db.active;
   if (!s || !s.cur.length) return;
+  ui.deletedArrow = null;
   if (s.editIndex != null) {
     s.ends.splice(Math.min(s.editIndex, s.ends.length), 0, s.cur);
     s.editIndex = null;
@@ -2482,11 +2512,43 @@ function confirmActiveEnd() {
   save();
   refreshActive();
 }
+/* 確定済みの最後の1射を消した場合は、取り除いたエンドごと戻す。
+   次に矢が追加されたり別の画面の保存を読み込んだりした後は、古い並びを上書きしない。 */
+function removeActiveArrow(s, end, index) {
+  const arr = end < 0 ? s.cur : s.ends[end];
+  const [arrow] = arr.splice(index, 1);
+  const removedEnd = end >= 0 && !arr.length;
+  if (removedEnd) {
+    s.ends.splice(end, 1);
+    ui.editEnd = -1;
+  }
+  ui.deletedArrow = { s, arr, end, index, arrow, removedEnd, n: sessionArrows(s).length };
+  ui.selArrow = -1;
+}
+function pendingDeletedArrow(s) {
+  const d = ui.deletedArrow;
+  if (!d || s !== d.s || sessionArrows(s).length !== d.n) return null;
+  if (!d.removedEnd && d.arr !== (d.end < 0 ? s.cur : s.ends[d.end])) return null;
+  return d;
+}
+function restoreDeletedArrow() {
+  const s = db.active;
+  const d = pendingDeletedArrow(s);
+  if (!d) return;
+  ui.deletedArrow = null;
+  if (d.removedEnd) s.ends.splice(d.end, 0, d.arr);
+  d.arr.splice(d.index, 0, d.arrow);
+  ui.editEnd = d.end;
+  ui.selArrow = -1;
+  nativePulse("light");
+  save();
+  refreshActive();
+  announceArrow(d.index + 1, d.arrow);
+}
 function undoActiveArrow() {
   const s = db.active;
   if (!s || !s.cur.length) return;
-  s.cur.pop();
-  ui.selArrow = -1;
+  removeActiveArrow(s, -1, s.cur.length - 1);
   nativePulse("light");
   save();
   refreshActive();
@@ -2495,6 +2557,16 @@ function undoActiveArrow() {
 function activeCanAppend(s, st) {
   if (activeEditEnd(s) >= 0) return activeEditArr(s).length < activeEndCapacity(s, st.plan, activeEditEnd(s));
   return !st.allDone && !st.full;
+}
+/* 入力のたびに履歴を書き直さず、矢を先に保存。操作が途切れたら本体と控えに反映する。
+   記録の切り替え・別タブからの読み込み・確定時の同期保存の後は何もしない。 */
+function saveArrowChange(reason) {
+  const active = db.active;
+  if (!saveActiveFast(reason)) return;
+  clearTimeout(ui.activeFlushTimer);
+  ui.activeFlushTimer = setTimeout(() => {
+    if (db.active === active && hasPendingSave()) flushPendingSave();
+  }, 1500);
 }
 /* 位置を作らずに1射を足す（得点キーと「M 位置なし」）。座標は持たせない */
 function appendKeyArrow(def) {
@@ -2516,7 +2588,7 @@ function appendKeyArrow(def) {
   arr.push(rec);
   if (arr === s.cur) ui.freshArrow = arr.length - 1;
   nativePulse("light");
-  typeof saveActiveFast === "function" ? saveActiveFast("arrow-add") : scheduleSave("arrow-add");
+  typeof saveActiveFast === "function" ? saveArrowChange("arrow-add") : scheduleSave("arrow-add");
   refreshActive();
   announceArrow(arr.length, rec);
 }
@@ -2536,7 +2608,7 @@ function pressScoreKey(id) {
   applyScoreKey(a, def);
   ui.selArrow = -1;
   nativePulse("light");
-  typeof saveActiveFast === "function" ? saveActiveFast("score-replace") : scheduleSave("score-replace");
+  typeof saveActiveFast === "function" ? saveArrowChange("score-replace") : scheduleSave("score-replace");
   refreshActive();
   announceArrow(n, a);
 }
@@ -2552,7 +2624,7 @@ function renderActiveDock(s, st) {
   const editing = activeEditEnd(s) >= 0;
   const canAppend = activeCanAppend(s, st);
   const missBtn = `<button type="button" class="btn ghost col" id="bMiss" data-testid="active-miss" aria-label="ミス（M）を位置なしで記録"${canAppend ? "" : " disabled"}>M<small>位置なし</small></button>`;
-  const endBtn = `<button type="button" class="btn col${st.full ? "" : " ghost"}" id="bEnd" data-testid="active-end"${s.cur.length ? "" : " disabled"}>エンド確定${st.full ? "" : `<small>あと${left}射</small>`}</button>`;
+  const endBtn = `<button type="button" class="btn col${st.full ? "" : " ghost"}" id="bEnd" data-testid="active-end"${s.cur.length ? "" : " disabled"}>${st.full ? "エンド確定" : `あと${left}射<small>ここで区切る</small>`}</button>`;
   const editDoneBtn = `<button type="button" class="btn" id="bEditDone" data-testid="active-edit-done">修正を終える</button>`;
   const finishBtn = next
     ? `<button type="button" class="btn" id="bNextStage">次の距離へ（${esc(next.dist)}m）</button>`
@@ -2748,7 +2820,7 @@ function bindShotMeta(root, a) {
     no.oninput = (e) => {
       a.no = e.target.value.trim();
       /* キーストロークごとの全量書き込みを避ける（flush は pagehide 等で保証） */
-      typeof saveActiveFast === "function" ? saveActiveFast("shot-meta") : scheduleSave("shot-meta");
+      typeof saveActiveFast === "function" ? saveArrowChange("shot-meta") : scheduleSave("shot-meta");
     };
     no.onchange = () => refreshActive();
   }
@@ -2763,7 +2835,7 @@ function bindShotMeta(root, a) {
           x.setAttribute("aria-pressed", String(on));
         });
         nativePulse("light");
-        typeof saveActiveFast === "function" ? saveActiveFast("shot-meta") : scheduleSave("shot-meta");
+        typeof saveActiveFast === "function" ? saveArrowChange("shot-meta") : scheduleSave("shot-meta");
       }),
   );
 }
@@ -2824,7 +2896,7 @@ function openScoreOverrideSheet() {
     applyScoreKey(a, def);
     closeModal(ovl);
     nativePulse("light");
-    typeof saveActiveFast === "function" ? saveActiveFast("score-override") : scheduleSave("score-override");
+    typeof saveActiveFast === "function" ? saveArrowChange("score-override") : scheduleSave("score-override");
     refreshActive();
     announceArrow(n, a);
   };
@@ -2868,7 +2940,7 @@ function drawActiveMarks(s) {
       s.faceD,
       i === ui.selArrow ? "#111" : "var(--green-l)",
       "",
-      focus === s.cur && i === ui.freshArrow ? "shotNew" : "",
+      i === ui.selArrow ? "recSelectedMark" : focus === s.cur && i === ui.freshArrow ? "shotNew" : "",
       arrowR,
     );
   });
@@ -2887,7 +2959,8 @@ function drawActiveMarks(s) {
     const pts = focus.map((a) => (placed(a) ? gp(a) : null));
     const lay = layoutArrowLabels(pts, pxPerCm, vb);
     pts.forEach((p, i) => {
-      html += arrowLabelSvg(p, lay.labels[i], lay.r, lay.font, String(i + 1), i === ui.selArrow);
+      const label = arrowLabelSvg(p, lay.labels[i], lay.r, lay.font, String(i + 1), i === ui.selArrow);
+      html += ui.selArrow >= 0 && ui.selArrow !== i && label ? `<g class="recPastLabel">${label}</g>` : label;
     });
   }
   $("#tgmarks").innerHTML = html;
@@ -2904,8 +2977,12 @@ function refreshActive() {
   const editing = ui.editEnd >= 0;
   const sel = ui.selArrow;
   const scoreMode = sessionInputMode(s) === "score";
-  drawActiveMarks(s);
-  if (typeof SuperRangeUI !== "undefined") SuperRangeUI.refreshActive(s, st);
+  const screen = $("#recScreen");
+  screen.classList.toggle("is-editing", sel >= 0);
+  const deleted = pendingDeletedArrow(s);
+  if (!deleted) ui.deletedArrow = null;
+  $("#recUndoBar").hidden = !deleted || sel >= 0;
+  if (deleted) $("#recUndoText").textContent = `${deleted.index + 1}射目（${scoreLabel(deleted.arrow)}）を削除`;
   /* 状態行: 第Nエンド・何射目・合計 */
   $("#recEndN").textContent = st.allDone
     ? "全エンド確定"
@@ -2942,6 +3019,7 @@ function refreshActive() {
   const card = $("#recCard");
   const prevScroll = card.scrollTop;
   const endsChanged = card._lastEndsLen !== s.ends.length;
+  const atBottom = card.scrollTop + card.clientHeight >= card.scrollHeight - 1;
   card._lastEndsLen = s.ends.length;
   const focused = document.activeElement;
   const rowFocus =
@@ -2955,12 +3033,29 @@ function refreshActive() {
         skipIndex: st.pulled ? Math.min(s.editIndex, s.ends.length) : null,
       })
     : activeGuideHtml(scoreMode);
+  if (s.ends.length) {
+    const last = s.ends[s.ends.length - 1];
+    const expanded = screen.classList.contains("is-card-open");
+    card.insertAdjacentHTML("beforeend", `<button type="button" class="recLastEnd" aria-expanded="${expanded}" aria-controls="activeEndTable" data-testid="active-last-end">
+      <span>第${s.ends.length}エンド <b>${sumScores(last)}</b></span>
+      <span>累計 <b>${st.total - sumScores(s.cur)}</b></span>
+      <span>${expanded ? "閉じる" : "スコア表"}${icon("chevron")}</span></button>`);
+    card.querySelector(".scard").id = "activeEndTable";
+    const toggle = card.querySelector(".recLastEnd");
+    toggle.onclick = () => {
+      screen.classList.toggle("is-card-open");
+      refreshActive();
+      card.scrollTop = card.scrollHeight;
+      card.querySelector(".recLastEnd").focus({ preventScroll: true });
+    };
+  } else screen.classList.remove("is-card-open");
   card.scrollTop = prevScroll;
   card.querySelectorAll("[data-erow]").forEach(
     (b) =>
       (b.onclick = () => {
         const e = +b.dataset.erow;
         ui.editEnd = ui.editEnd === e ? -1 : e;
+        screen.classList.remove("is-card-open");
         ui.selArrow = -1;
         nativePulse("light");
         refreshActive();
@@ -2985,14 +3080,20 @@ function refreshActive() {
   const cap = $("#curCap");
   /* 的面: 見出しは矢を選ぶ前だけ（選んだあとは修正バーの見出しがエンド名を兼ねる。短い画面で高さを空ける）。
      点数だけ: 修正バーが無いので、選んでいる矢の案内と「理由・矢番号」をここに出す */
-  cap.hidden = scoreMode ? !editing && sel < 0 : !editing || sel >= 0;
+  const compactOnly = sel >= 0 ? !scoreMode : !editing;
+  cap.hidden = compactOnly && per < 6;
+  cap.classList.toggle("is-compact-only", compactOnly && per >= 6);
   cap.classList.toggle("has-act", scoreMode && sel >= 0);
   cap.innerHTML =
     scoreMode && sel >= 0
       ? `<div class="capMain"><b>${editing ? `第${ui.editEnd + 1}エンド ` : ""}${sel + 1}射目を選択中</b><span>キーを押すと置き換わります</span></div><button type="button" class="txtBtn" id="capMeta" aria-haspopup="dialog">理由・矢番号</button>`
-      : editing
+      : editing && sel < 0
         ? `<b>第${ui.editEnd + 1}エンドを修正中</b><span>${arr.length < per ? `矢を選ぶか、${scoreMode ? "キー" : "的をタップ"}で追加` : "直す矢を選んでください"}</span>`
         : "";
+  if (per >= 6) {
+    const endName = editing ? ui.editEnd + 1 : st.endNo;
+    cap.insertAdjacentHTML("afterbegin", `<span class="capCompact">${editing && !compactOnly ? "" : `第${endName}エンド`} <b>計 ${sumScores(arr)}</b></span>`);
+  }
   const capMeta = $("#capMeta");
   if (capMeta) capMeta.onclick = () => openShotMetaSheet();
   const rowNo = editing ? ui.editEnd + 1 : st.allDone ? Math.min(st.endNo, st.plan.planEnds) : st.endNo;
@@ -3007,6 +3108,7 @@ function refreshActive() {
   chipsBox.querySelectorAll(".slot[data-i]").forEach(
     (c) =>
       (c.onclick = () => {
+        screen.classList.remove("is-card-open");
         ui.selArrow = ui.selArrow === +c.dataset.i ? -1 : +c.dataset.i;
         nativePulse("light");
         refreshActive();
@@ -3051,6 +3153,8 @@ function refreshActive() {
     keys.classList.toggle("is-replace", sel >= 0);
     keys.querySelectorAll(".key").forEach((b) => (b.disabled = off));
   }
+  if (typeof SuperRangeUI !== "undefined") SuperRangeUI.refreshActive(s, st);
+  drawActiveMarks(s);
   const dockBack = dockFocus ? document.getElementById(dockFocus) : null;
   if (dockBack && !dockBack.disabled) dockBack.focus({ preventScroll: true });
   /* 新しいエンドが見える位置へ。開いているエンドがあればその行を見える範囲に入れる */
@@ -3060,7 +3164,7 @@ function refreshActive() {
       bottom = top + row.offsetHeight;
     if (top < card.scrollTop) card.scrollTop = top;
     else if (bottom > card.scrollTop + card.clientHeight) card.scrollTop = bottom - card.clientHeight;
-  } else if (endsChanged) card.scrollTop = card.scrollHeight;
+  } else if (s.ends.length && (endsChanged || atBottom)) card.scrollTop = card.scrollHeight;
   const t = $("#toast");
   if (t && t.classList.contains("show")) positionToast(t);
 }
@@ -3072,13 +3176,7 @@ function nudgeArrow(dirKey) {
   const arr = activeEditArr(s);
   if (ui.selArrow < 0 || !arr[ui.selArrow]) return;
   if (dirKey === "del") {
-    arr.splice(ui.selArrow, 1);
-    /* 確定済みエンドの矢がすべて無くなったら、そのエンド自体を外す */
-    if (arr !== s.cur && !arr.length) {
-      s.ends.splice(ui.editEnd, 1);
-      ui.editEnd = -1;
-    }
-    ui.selArrow = -1;
+    removeActiveArrow(s, activeEditEnd(s), ui.selArrow);
     nativePulse("heavy");
     save();
     refreshActive();
@@ -3107,7 +3205,7 @@ function nudgeArrow(dirKey) {
   /* 動かしたら位置から採点し直す。手で直した点数は外す（矢円と点数をそろえる） */
   if (clearManualScore(a)) ui.recMsg = "位置どおりの点に戻しました";
   nativePulse("light");
-  typeof saveActiveFast === "function" ? saveActiveFast("nudge") : scheduleSave("nudge");
+  typeof saveActiveFast === "function" ? saveArrowChange("nudge") : scheduleSave("nudge");
   refreshActive();
 }
 
@@ -3408,14 +3506,14 @@ function attachTargetInput(s) {
       if (clearManualScore(target)) ui.recMsg = "位置どおりの点に戻しました";
       if (rec.spot != null) target.spot = rec.spot;
       else delete target.spot;
-      typeof saveActiveFast === "function" ? saveActiveFast("arrow-move") : scheduleSave("arrow-move");
+      typeof saveActiveFast === "function" ? saveArrowChange("arrow-move") : scheduleSave("arrow-move");
       refreshActive();
       announceArrow(ui.selArrow + 1, target);
       return;
     }
     arr.push(rec);
     if (arr === s.cur) ui.freshArrow = arr.length - 1;
-    typeof saveActiveFast === "function" ? saveActiveFast("arrow-add") : scheduleSave("arrow-add");
+    typeof saveActiveFast === "function" ? saveArrowChange("arrow-add") : scheduleSave("arrow-add");
     refreshActive();
     announceArrow(arr.length, rec);
   }
@@ -3517,6 +3615,7 @@ async function advanceRoundStage() {
    持ち越すと、終えた直後に「点数や位置を直す」を開いたとき、前に選んでいた矢が選ばれたままで、
    最初のタップがその矢を動かしていた（拡大も残り、矢の一部が画面の外になる） */
 function resetActiveSelection() {
+  ui.deletedArrow = null;
   ui.selArrow = -1;
   ui.editEnd = -1;
   ui.zoomFor = null;

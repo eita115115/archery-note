@@ -159,7 +159,7 @@ test("notes filters: all / practice / with memo / distance, and gear and round s
 
   await expect(seg("all")).toHaveAttribute("aria-pressed", "true");
   // 距離の選択肢は記録にある距離だけ
-  await expect(page.locator("#histDist option")).toHaveText(["距離", "70m", "18m"]);
+  await expect(page.locator("#histDist option")).toHaveText(["すべて", "70m", "18m"]);
 
   await seg("rec").click();
   await expect(seg("rec")).toHaveAttribute("aria-pressed", "true");
@@ -173,22 +173,21 @@ test("notes filters: all / practice / with memo / distance, and gear and round s
   await expect(page.getByTestId("notes-month").nth(0)).toHaveText(/練習 2回/);
   await expect(page.getByTestId("notes-month").nth(1)).toHaveText(/練習 0回/);
 
+  const filters = page.getByTestId("history-filters");
+  await expect(filters).not.toHaveAttribute("open", "");
+  await page.getByTestId("history-filter-toggle").focus();
+  await page.keyboard.press("Enter");
   await page.getByLabel("距離", { exact: true }).selectOption("18");
   await expect(page.getByLabel("距離", { exact: true })).toBeFocused();
-  await expect(page.locator(".segPick")).toHaveClass(/on/);
   await expect(seg("all")).toHaveAttribute("aria-pressed", "false");
   await expect(seg("memo")).toHaveAttribute("aria-pressed", "false");
   expect(await entryIds(page)).toEqual(["i1", "i0"]);
   await expect(page.getByTestId("notes-month")).toHaveText(/2026年11月\s*練習 2回/);
 
   // 弓具・ラウンドの絞り込みは、たたんだ欄から届く
-  const filters = page.getByTestId("history-filters");
-  await expect(filters).not.toHaveAttribute("open", "");
-  await page.getByTestId("history-filter-toggle").focus();
-  await page.keyboard.press("Enter");
   await page.locator("#histSetup").selectOption("s2");
   await expect(filters).toHaveAttribute("open", "");
-  await expect(page.getByTestId("history-filter-toggle")).toContainText("1条件");
+  await expect(page.getByTestId("history-filter-toggle")).toContainText("2条件");
   await expect(page.locator("#histSetup")).toBeFocused();
   expect(await entryIds(page)).toEqual(["i1"]);
   await page.locator("#histRound").selectOption("70m72");

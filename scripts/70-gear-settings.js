@@ -1056,6 +1056,47 @@ function gearSetupSubText(x) {
   const cnt = db.sessions.filter((r) => r.setupId === x.id).length;
   return [gearValueText(x, "bow"), gearValueText(x, "limbs"), `練習${cnt}回`].filter(Boolean).join("・");
 }
+/* セッティングの見出しに出す項目。数字の主役は 4 つまでで、入力があるものだけ。ここに出した項目は下の表に繰り返さない */
+const GEAR_HERO_KEYS = ["bow", "limbs", "poundage", "drawLength", "arrow", "shaftSpine", "arrowLength", "arrowDia"];
+function gearHeroModel(s) {
+  const raw = (k) => String(s[k] == null ? "" : s[k]).trim();
+  const isNum = (v) => /^\d+(\.\d+)?$/.test(v);
+  /* 数だけの入力には単位を添える。「38lbs」のような自由な書き方は、そのまま出す */
+  const key = (k, label, unit) => (raw(k) ? { key: k, label, value: raw(k), unit: isNum(raw(k)) ? unit : "", note: "" } : null);
+  const dia = gearSpecRows(s).find((r) => r.key === "arrowDia"), diaMm = dia.value.replace(/mm$/, "");
+  const diaEntered = raw("arrowDia") !== "" && Math.abs(parseFloat(raw("arrowDia")) - Number(diaMm)) < 0.005;
+  const keys = [
+    key("poundage", "実測ポンド", "ポンド"),
+    key("drawLength", "引き尺", "インチ"),
+    key("shaftSpine", "スパイン", "番"),
+    diaEntered ? { key: "arrowDia", label: "矢の外径", value: diaMm, unit: "mm", note: dia.note } : null,
+  ].filter(Boolean);
+  const names = [
+    { key: "bow", label: "ハンドル", value: gearValueText(s, "bow") },
+    { key: "limbs", label: "リム", value: gearValueText(s, "limbs") },
+    { key: "arrow", label: "矢", value: [gearValueText(s, "arrow"), gearValueText(s, "arrowLength")].filter(Boolean).join("・") },
+  ].filter((r) => r.value);
+  /* 残りの項目。矢の外径が未入力のときは、線の判定に使う標準の値をここで伝える */
+  const rest = gearSpecRows(s).filter((r) => (r.key === "arrowDia" ? !diaEntered : !GEAR_HERO_KEYS.includes(r.key))).concat(gearSpecOtherRows(s));
+  return { keys, names, rest };
+}
+function gearKeySpecHtml(r) {
+  return `<div class="gearKeySpec" data-spec="${r.key}"><span class="lk">${r.label}</span><span class="lv"><b>${esc(r.value)}${r.unit ? `<small>${r.unit}</small>` : ""}</b>${r.note ? `<span class="d">${esc(r.note)}</span>` : ""}</span></div>`;
+}
+/* 距離ごとの、いちばん新しいサイトの記録。押すとサイトの画面をその距離で開く */
+function gearSightRailHtml(s) {
+  const dists = [...new Set((db.sightMarks || []).filter((m) => m && m.setupId === s.id && sightMarkHasDist(m)).map((m) => m.dist))];
+  const pills = dists
+    .map((d) => ({ d, mk: latestMark(s.id, d) }))
+    .filter((x) => x.mk && (hasSightInput(x.mk.v) || hasSightInput(x.mk.h)))
+    .sort((a, b) => a.d - b.d)
+    .map(({ d, mk }) => {
+      const value = hasSightInput(mk.v) ? sightValueText(mk.v) : `左右 ${sightValueText(mk.h)}`;
+      return `<button type="button" class="gearSightPill quickChip" data-dist="${esc(d)}" data-testid="gear-sight-pill" aria-label="${esc(distanceLabel(d))} のサイト ${esc(value)}。サイトの記録を開く"><span>${esc(distanceLabel(d))}</span> <b>${esc(value)}</b></button>`;
+    });
+  const wind = typeof SuperAnalysisUI !== "undefined" && typeof SuperAnalysisUI.openWindLab === "function";
+  return `<div class="gearSightRail quickRow" role="group" aria-label="サイトの記録" data-testid="gear-sight-rail">${pills.length ? pills.join("") : `<button type="button" class="gearSightPill quickChip" data-dist="" data-testid="gear-sight-pill">サイトを記録する</button>`}${wind ? `<button type="button" class="gearSightPill quickChip is-wind" id="gWind" data-testid="gear-wind" aria-haspopup="dialog">風を試す</button>` : ""}</div>`;
+}
 function renderGear(m) {
   const s = gearViewSetup();
   if (!s) {
@@ -1069,16 +1110,18 @@ function renderGear(m) {
   }
   const recId = recordingSetupId();
   const pill = `<span class="pill is-on" data-testid="gear-recording-pill">記録に使用中</span>`;
-  const rows = gearSpecRows(s),
-    others = gearSpecOtherRows(s);
+  const hero = gearHeroModel(s);
   const memo = String(s.notes == null ? "" : s.notes).trim();
   const rest = db.setups.filter((x) => x.id !== s.id);
   m.innerHTML = `<div class="gearView">
-  <section class="vsec anFirst" data-testid="gear-active" data-id="${esc(s.id)}">
+  <section class="vsec anFirst gearHero" data-testid="gear-active" data-id="${esc(s.id)}">
     <div class="vsecH gearHead"><h2><span data-testid="gear-active-name">${esc(s.name)}</span>${s.id === recId ? pill : ""}</h2><button type="button" class="txtBtn" id="gEdit" data-testid="gear-edit">編集</button></div>
-    ${typeof SuperRangeUI !== "undefined" ? SuperRangeUI.gearPlateHtml(s) : ""}
-    <div class="specSheet" data-testid="gear-spec-sheet">${rows.map(gearSpecRowHtml).join("")}</div>
-    ${others.length ? `<details class="gearMore" data-testid="gear-spec-more"><summary>ほかの項目（${others.length}件）</summary>${others.map(gearSpecRowHtml).join("")}</details>` : ""}
+    <div class="specSheet" data-testid="gear-spec-sheet">
+      ${hero.names.length ? `<div class="gearNames">${hero.names.map(gearSpecRowHtml).join("")}</div>` : ""}
+      ${hero.keys.length ? `<div class="gearKeySpecs">${hero.keys.map(gearKeySpecHtml).join("")}</div>` : ""}
+      ${gearSightRailHtml(s)}
+      ${hero.rest.length ? `<details class="gearMore gearMoreSpecs" data-testid="gear-spec-more"><summary>全スペックを見る（ほか ${hero.rest.length}件）</summary>${hero.rest.map(gearSpecRowHtml).join("")}</details>` : ""}
+    </div>
     ${memo ? `<div class="gearMemo" data-testid="gear-spec-notes"><span class="lk">メモ</span><p>${esc(memo)}</p></div>` : ""}
     <details class="gearMore" data-testid="gear-inputs-fold"><summary>サイトの計算に使う項目</summary>${gearPrecisionHtml(s)}</details>
   </section>
@@ -1100,6 +1143,17 @@ function renderGear(m) {
   </div>`;
   $("#gAdd").onclick = () => openGearForm(null);
   $("#gEdit").onclick = () => openGearForm(s.id);
+  m.querySelectorAll(".gearSightPill[data-dist]").forEach(
+    (b) =>
+      (b.onclick = () => {
+        /* 距離は保存した値のまま渡す（文字の距離の記録も、サイトの画面で同じ行になる） */
+        const mark = db.sightMarks.find((x) => x && x.setupId === s.id && String(x.dist) === b.dataset.dist);
+        ui.sightSel = { setupId: s.id, dist: mark ? mark.dist : ui.sightSel.dist };
+        showView("sight");
+      }),
+  );
+  const windBtn = $("#gWind");
+  if (windBtn) windBtn.onclick = () => SuperAnalysisUI.openWindLab({ setupId: s.id });
   document.querySelectorAll("#gearList [data-id]").forEach(
     (li) =>
       (li.onclick = () => {

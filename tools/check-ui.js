@@ -285,7 +285,6 @@ function staticUiChecks() {
   for (const old of [
     ".histTrendRow",
     ".launchPanel",
-    ".homeActions",
     ".streakHero",
     ".goalRing",
     ".pageHero",
@@ -330,15 +329,13 @@ function staticUiChecks() {
       !/class="icoInline"[^>]*stroke-linecap="round"/.test(appJs),
     "icon() set must use the 24px grid with butt caps",
   );
-  // v5: 選択中のタブは上辺の線で示す（動く下線・浮いた角丸ピル・ガラスは使わない）
-  const v5Css = css.slice(css.indexOf("UI v5 foundation"));
+  // 選択中のタブは上辺の線で示す（動く下線・ガラスは使わない）
   assert(
-    css.includes("UI v5 foundation") &&
-      /nav\.tabs\{[^}]*bottom:0;[^}]*grid-template-columns:repeat\(4,minmax\(0,1fr\)\);[^}]*border-radius:0;[^}]*backdrop-filter:none;/.test(
-        v5Css,
-      ) &&
+    /nav\.tabs\{[^}]*bottom:0;[^}]*grid-template-columns:repeat\(4,minmax\(0,1fr\)\);[^}]*border-radius:0;[^}]*backdrop-filter:none;/.test(
+      css,
+    ) &&
       /nav\.tabs button\.on,nav\.tabs button\[aria-current=page\]\{[^}]*border-top-color:var\(--accent\);/.test(
-        v5Css,
+        css,
       ) &&
       !appJs.includes('setProperty("--active-tab"'),
     "flat bottom-edge tab bar (selected = top rule) missing",

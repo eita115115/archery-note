@@ -1178,7 +1178,7 @@ function formV2PaintResult(S) {
       ${S.saved ? "" : `<div class="btnRow"><button type="button" class="btn sec" id="fv2Discard" data-testid="form-v2-discard">保存せずに閉じる</button></div>`}
     </section>
     <div class="actbar" data-testid="form-v2-actbar">${S.saveError ? `<div class="fv2Saved err" role="alert">記録を保存できませんでした。端末の空きが足りません。結果はこの画面に残っています。設定 &gt; データ でバックアップを書き出してから、もう一度試してください。</div>` : ""}${S.saved && !S.stored ? `<div class="fv2Saved" data-testid="form-v2-saved" role="status">保存しました。数値だけを残しました（${many ? `${S.records.length} つの記録、` : ""}${(S.savedBytes / 1000).toFixed(1)}KB）。</div>` : ""}
-      <button type="button" class="btn pri" id="fv2Save" data-testid="form-v2-save">${S.saved ? "射型へ戻る" : S.saveError ? "もう一度試す" : "記録を保存する"}</button></div>`, () => {
+      <button type="button" class="btn ${S.saved ? "sec" : "pri"}" id="fv2Save" data-testid="form-v2-save">${S.saved ? "射型へ戻る" : S.saveError ? "もう一度試す" : "記録を保存する"}</button></div>`, () => {
     const on = (id, fn) => { const b = S.root.querySelector("#" + id); if (b) b.onclick = fn; };
     const leave = async () => {
       if (S.saved || (await appConfirm(`${formV2Totals(S).shots} 射の結果を保存せずに閉じますか？`, { danger: true, okLabel: "閉じる" }))) formV2Close(S);

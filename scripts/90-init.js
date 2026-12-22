@@ -6,6 +6,17 @@ if("serviceWorker" in navigator && (location.protocol==="https:"||location.hostn
 }
 applyTheme();
 applyFieldMode();
+/* テーマ選択・端末の配色・屋外表示に合わせ、ブラウザの帯も同じ背景色にする。 */
+function syncThemeColor(){
+  const bg=getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+  if(bg) document.querySelectorAll('meta[name="theme-color"]').forEach((m)=>m.setAttribute("content",bg));
+}
+syncThemeColor();
+new MutationObserver(syncThemeColor).observe(document.documentElement,{attributes:true,attributeFilter:["class"]});
+const systemColorScheme=window.matchMedia("(prefers-color-scheme: dark)");
+if(systemColorScheme.addEventListener) systemColorScheme.addEventListener("change",syncThemeColor);
+else if(systemColorScheme.addListener) systemColorScheme.addListener(syncThemeColor);
+
 $("#btnSettings").onclick=openSettings;
 $("#btnNewMemo").onclick=()=>openMemoDetail(null);
 /* 表示中の通知だけ、画面幅変更後の操作列の実寸に追従する。 */
@@ -14,6 +25,10 @@ window.addEventListener("resize",()=>{
   if(t && t.classList.contains("show")) positionToast(t);
   /* 記録中の矢番号の吹き出しは画面上の大きさを保つので、的の表示幅が変わったら描き直す */
   if(db.active && $("#tgmarks")) drawActiveMarks(db.active);
+  if(db.active && $("#recDeskPanel") && typeof SuperRangeUI!=="undefined" &&
+      window.matchMedia("(min-width: 900px)").matches!==!!$("#deskAim")){
+    SuperRangeUI.refreshActive(db.active,activeStatus(db.active));
+  }
 });
 /* 更新通知: version.json と比較（公開時は APP_VER と version.json の v を同時に上げる） */
 let updateAvailable=false;
@@ -95,6 +110,7 @@ checkUpdate();
    storageMeterHtml 側が未確定・未取得の状態を安全に表示するだけ */
 requestStoragePersistence();
 prefetchStorageEstimate();
+if(typeof SuperRangeUI!=="undefined") SuperRangeUI.restoreMatch();
 if(db.active) wakeLock.acquire();
 /* addToHome ヒント判定用の起動カウンタ。起動パスに同期書き込みを増やさないため scheduleSave
    （flush は pagehide/visibilitychange 等の既存機構で保証済み）。

@@ -119,6 +119,24 @@ function noteDayCellHtml(iso) {
 function noteChangesHtml(changes) {
   return (changes || []).map((c) => `<span class="chg">${esc(c)}</span>`).join("");
 }
+/* 矢の集まりの小さな図。的の色の帯に、位置のある矢を実際の位置で置く。矢のある範囲まで寄るので、大きさは練習どうしで比べない。
+   位置のない練習（点数だけ）では何も出さない。矢は 1 本の線にまとめ、行が多くても部品を増やさない */
+function noteImpactThumbHtml(s) {
+  const pts = sessionArrows(s).filter(arrowHasPos);
+  const w = ringW(s.faceD, s.faceType);
+  if (!pts.length || !(w > 0)) return "";
+  const field = isFieldFace(s.faceType), rings = field ? 6 : s.faceType === "triple" ? 5 : 10;
+  const reach = Math.max(...pts.map((a) => Math.hypot(+a.x, +a.y)));
+  const half = clamp(reach * 1.15, w * 2.5, w * rings * 1.1), k = 20 / half;
+  const zones = [];
+  for (let n = rings; n >= 1; n--) if (n === 1 || n === rings || (field ? n === 2 : n % 2 === 0)) zones.push(n);
+  const bands = zones
+    .filter((n, i) => n * w < half * 1.5 || i === zones.length - 1 || zones[i + 1] * w < half * 1.5)
+    .map((n) => `<circle r="${(n * w * k).toFixed(1)}" style="fill:${zoneStyle((field ? 7 : 11) - n, false, s.faceType).bg}"/>`)
+    .join("");
+  const dots = pts.map((a) => `M${(+a.x * k).toFixed(1)} ${(-a.y * k).toFixed(1)}h0`).join("");
+  return `<svg class="noteImpactThumb" viewBox="-20 -20 40 40" width="44" height="44" aria-hidden="true">${bands}<path d="${dots}" fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round"/><path d="${dots}" fill="none" stroke="#111" stroke-width="2.2" stroke-linecap="round"/></svg>`;
+}
 /* 練習の項目。日・曜日 / 距離・射数と合計 / 的・弓具・天気・「点数だけ」 / メモ2行 / その日の弓具変更 */
 function historyRowHtml(s, changes) {
   const all = sessionArrows(s);
@@ -137,7 +155,7 @@ function historyRowHtml(s, changes) {
   return `<button type="button" class="entry noteEntry historyRow" data-kind="session" data-id="${esc(s.id)}" data-testid="history-row">
     ${noteDayCellHtml(s.date)}
     <span class="entryBody">
-      <span class="hd"><b>${historyDistanceLabel(s.dist)}・${all.length}射</b>${typeof SuperRangeUI !== "undefined" ? SuperRangeUI.scoreRingHtml(s) : ""}<span class="sc1">${total}<small>点</small></span></span>
+      <span class="hd"><b>${historyDistanceLabel(s.dist)}・${all.length}射</b>${sessionHasPos(s) ? noteImpactThumbHtml(s) : ""}<span class="sc1">${total}<small>点</small></span></span>
       <span class="meta">${esc(meta.filter(Boolean).join("・"))}</span>
       ${note ? `<span class="txt">${esc(note)}</span>` : ""}
       ${noteChangesHtml(changes)}
@@ -209,14 +227,16 @@ function noteListHtml(entries, monthCounts, filtered) {
     return dayChanges.get(date);
   };
   let prevMonth = null;
-  const parts = [];
+  /* 目標は今週と今月のぶんなので、今月の見出しの中に置く。今月の項目が無いときは一覧の先頭に出す */
+  const thisMonth = today().slice(0, 7), goal = notesGoalLineHtml();
+  const parts = goal && !entries.some((e) => noteDateOk(e.date) && e.date.slice(0, 7) === thisMonth) ? [goal] : [];
   entries.forEach((entry) => {
     const month = noteDateOk(entry.date) ? entry.date.slice(0, 7) : "";
     if (month !== prevMonth) {
       prevMonth = month;
       const label = month ? `${+month.slice(0, 4)}年${+month.slice(5, 7)}月` : "日付なし";
       parts.push(
-        `<h2 class="noteMonth" data-testid="notes-month" data-month="${month}"><span>${label}</span><span class="cnt">練習 ${monthCounts.get(month) || 0}回</span></h2>`,
+        `<h2 class="noteMonth" data-testid="notes-month" data-month="${month}"><span>${label}</span><span class="cnt">練習 ${monthCounts.get(month) || 0}回</span>${month === thisMonth ? goal : ""}</h2>`,
       );
     }
     if (entry.gid && entry.items.length > 1) parts.push(historyRoundHtml(entry, filtered, changesFor));
@@ -229,7 +249,7 @@ function noteListHtml(entries, monthCounts, filtered) {
   });
   return parts.join("");
 }
-/* 練習の目標と連続記録（設定で入のときだけ）。ノートには事実を1行だけ。バッジは設定・分析の側 */
+/* 練習の目標と連続記録（設定で入のときだけ）。月の見出しの中に、事実を1行だけ。バッジは設定・分析の側 */
 function notesGoalLineHtml() {
   const g = db.settings.gamification;
   if (!g || !g.enabled) return "";
@@ -240,7 +260,7 @@ function notesGoalLineHtml() {
     `今月 ${goals.monthly.current}射 / 目標 ${goals.monthly.target}射`,
   ];
   if (streak.configured) parts.push(`連続 <b data-testid="streak-current">${streak.current}</b>日`);
-  return `<p class="basis homeGoalLine notesGoalLine" data-testid="notes-goal-line">${parts.map((t) => `<span>${t}</span>`).join("・")}</p>`;
+  return `<span class="noteMonthGoal" data-testid="notes-goal-line">${parts.map((t) => `<span>${t}</span>`).join("・")}</span>`;
 }
 function normNoteQuery(v) {
   return String(v == null ? "" : v).normalize("NFKC").toLowerCase().trim();
@@ -315,16 +335,17 @@ function historyListBodyHtml(all, hf, dayChanges) {
     );
   }
   if (all.length) {
-    return `<div class="empty" data-testid="notes-no-match"><b>合う記録がありません</b><p>絞り込みを変えると見られます。</p><button type="button" class="btn ghost" id="notesResetFilter" data-testid="notes-reset-filter">すべての記録を表示</button></div>`;
+    return `${notesGoalLineHtml()}<div class="empty" data-testid="notes-no-match"><b>合う記録がありません</b><p>絞り込みを変えると見られます。</p><button type="button" class="btn ghost" id="notesResetFilter" data-testid="notes-reset-filter">すべての記録を表示</button></div>`;
   }
-  return `<div class="empty historyEmpty" data-testid="history-empty">
+  return `${notesGoalLineHtml()}<div class="empty historyEmpty" data-testid="history-empty">
         <b>ノートはまだ空です</b>
         <p>練習を記録して終了すると、日付の順にここへ並びます。練習のない日は「メモを書く」で書き残せます。</p>
         <button type="button" class="btn" id="histEmptyCta">記録タブへ</button>
       </div>`;
 }
-/* 1 回押すだけの絞り込み（距離・タグ・弓具）。もう一度押すと外れる。候補が 2 つ以上あるものだけを出す */
-function noteQuickChipsHtml(all, hf, dists) {
+/* 1 回押すだけの絞り込みの帯（1 段・横に流れる）。項目の種類・距離・タグ・弓具。もう一度押すと外れる。
+   距離・弓具は、候補が 2 つ以上あるときだけ出す */
+function noteChipRailHtml(all, hf, dists) {
   const tags = new Set();
   all.forEach((it) => {
     const own = (it.kind === "memo" ? it.n : it.s).tags;
@@ -332,16 +353,20 @@ function noteQuickChipsHtml(all, hf, dists) {
   });
   const used = new Set(all.filter((it) => it.kind === "session").map((it) => it.s.setupId));
   const setups = (db.setups || []).filter((x) => x && used.has(x.id));
+  const narrowed = !!(hf.dist || hf.tag || hf.setupId || hf.round);
+  const kind = (id, label) =>
+    `<button type="button" class="quickChip" data-kind="${id}" aria-pressed="${hf.kind === id && (id !== "all" || !narrowed)}">${label}</button>`;
   const chip = (key, val, label) =>
     `<button type="button" class="quickChip" data-key="${key}" data-val="${esc(val)}" aria-pressed="${String(hf[key]) === String(val)}">${esc(label)}</button>`;
   const chips = [
+    kind("all", "すべて"),
+    kind("rec", "練習"),
+    kind("memo", "メモあり"),
     ...(dists.length > 1 ? dists.map((d) => chip("dist", d, historyDistanceLabel(d))) : []),
     ...[...tags].map((t) => chip("tag", t, t)),
     ...(setups.length > 1 ? setups.map((x) => chip("setupId", x.id, x.name)) : []),
   ];
-  return chips.length
-    ? `<div class="quickRow" id="noteQuick" role="group" aria-label="すぐに絞り込む" data-testid="notes-quick-filters">${chips.join("")}</div>`
-    : "";
+  return `<div class="noteChipRail quickRow" id="noteSeg" style="padding-block:0" role="group" aria-label="表示する項目" data-testid="notes-filter">${chips.join("")}</div>`;
 }
 function renderHistory(m) {
   const all = noteItems();
@@ -356,30 +381,29 @@ function renderHistory(m) {
   const dists = [...new Set(sessions.map((s) => s.dist).filter(Boolean))].sort((a, b) => b - a);
   const rounds = [...new Set(sessions.map((s) => s.round || "free"))];
   const dayChanges = noteDayChanges();
-  const detailCount = [hf.setupId, hf.round].filter(Boolean).length;
-  const seg = (kind, label) =>
-    `<button type="button" data-kind="${kind}" aria-pressed="${!hf.dist && hf.kind === kind}">${label}</button>`;
+  const detailCount = [hf.setupId, hf.round, hf.dist].filter(Boolean).length;
+  /* 絞り込みの欄: 描き直しのあいだは開け閉めをそのまま保つ。ほかの画面から来たときは、弓具かラウンドで絞っていれば開く */
+  const prevDrawer = m.querySelector("#noteFilters");
+  const drawerOpen = prevDrawer ? !prevDrawer.hidden : !!(hf.setupId || hf.round);
   const trashCount = (db.trash || []).length;
-  m.innerHTML = `${notesGoalLineHtml()}
-  <div class="historyRecords" data-testid="notes-list">
-    <div class="seg noteSeg" id="noteSeg" role="group" aria-label="表示する項目" data-testid="notes-filter">
-      ${seg("all", "すべて")}${seg("rec", "練習")}${seg("memo", "メモあり")}
-      <span class="segPick${hf.dist ? " on" : ""}"><select id="histDist" aria-label="距離" data-testid="notes-filter-dist"${dists.length ? "" : " disabled"}><option value="">距離</option>${dists.map((d) => `<option value="${esc(d)}" ${String(hf.dist) === String(d) ? "selected" : ""}>${historyDistanceLabel(d)}</option>`).join("")}</select></span>
+  m.innerHTML = `<div class="historyRecords" data-testid="notes-list">
+    <div class="noteTopBar">
+      <div class="noteSearch">
+        <svg class="noteSearchIco" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="butt" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.2"/><path d="M15.4 15.4 20.5 20.5"/></svg>
+        <input type="search" class="inp" id="histQuery" data-testid="notes-search" value="${esc(hf.q)}" placeholder="メモ・弓具・天気で探す" aria-label="ノートを文字で探す">
+        <button type="button" class="txtBtn noteSearchClear" id="histQueryClear" data-testid="notes-search-clear"${hf.q ? "" : " hidden"}>クリア</button>
+      </div>
+      <button type="button" class="btn sec noteFilterBtn${detailCount ? " is-on" : ""}" id="noteFilterBtn" data-testid="history-filter-toggle" aria-controls="noteFilters" aria-expanded="${drawerOpen}">絞り込み${detailCount ? ` <b>${detailCount}条件</b>` : `<span class="srOnly">すべて</span>`}</button>
     </div>
-    ${noteQuickChipsHtml(all, hf, dists)}
-    <div class="noteSearch">
-      <svg class="noteSearchIco" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="butt" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.2"/><path d="M15.4 15.4 20.5 20.5"/></svg>
-      <input type="search" class="inp" id="histQuery" data-testid="notes-search" value="${esc(hf.q)}" placeholder="メモ・タグ・弓具・天気で探す" aria-label="ノートを文字で探す">
-      <button type="button" class="txtBtn noteSearchClear" id="histQueryClear" data-testid="notes-search-clear"${hf.q ? "" : " hidden"}>クリア</button>
+    <div class="historyFilters noteFilters" id="noteFilters" data-testid="history-filters" role="group" aria-label="絞り込み"${drawerOpen ? " open" : " hidden"}>
+      <div class="row">
+        <div><label class="f" for="histDist">距離</label><select class="inp" id="histDist" data-testid="notes-filter-dist"${dists.length ? "" : " disabled"}><option value="">すべて</option>${dists.map((d) => `<option value="${esc(d)}" ${String(hf.dist) === String(d) ? "selected" : ""}>${historyDistanceLabel(d)}</option>`).join("")}</select></div>
+        <div><label class="f" for="histSetup">弓具</label><select class="inp" id="histSetup"><option value="">すべて</option><option value="__none" ${hf.setupId === "__none" ? "selected" : ""}>未指定</option>${db.setups.map((s) => `<option value="${esc(s.id)}" ${hf.setupId === s.id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></div>
+      </div>
+      <label class="f" for="histRound">ラウンド</label><select class="inp" id="histRound"><option value="">すべて</option>${rounds.map((r) => `<option value="${esc(r)}" ${hf.round === r ? "selected" : ""}>${esc(roundLabel(r))}</option>`).join("")}</select>
+      <div class="btnrow"><button type="button" class="btn ghost" id="histClear">絞り込みを解除</button></div>
     </div>
-    <details class="historyFilters" data-testid="history-filters" ${detailCount ? "open" : ""}>
-    <summary data-testid="history-filter-toggle">弓具・ラウンドで絞り込む <span>${detailCount ? `${detailCount}条件` : "すべて"}</span></summary>
-    <div class="row">
-      <div><label class="f" for="histSetup">弓具</label><select class="inp" id="histSetup"><option value="">すべて</option><option value="__none" ${hf.setupId === "__none" ? "selected" : ""}>未指定</option>${db.setups.map((s) => `<option value="${esc(s.id)}" ${hf.setupId === s.id ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></div>
-      <div><label class="f" for="histRound">ラウンド</label><select class="inp" id="histRound"><option value="">すべて</option>${rounds.map((r) => `<option value="${esc(r)}" ${hf.round === r ? "selected" : ""}>${esc(roundLabel(r))}</option>`).join("")}</select></div>
-    </div>
-    <div class="btnrow"><button type="button" class="btn ghost" id="histClear">絞り込みを解除</button></div>
-    </details>
+    ${noteChipRailHtml(all, hf, dists)}
     <div id="histList">
     ${historyListBodyHtml(all, hf, dayChanges)}
     </div>
@@ -428,24 +452,26 @@ function renderHistory(m) {
   m.querySelectorAll("#noteSeg button").forEach(
     (b) =>
       (b.onclick = () => {
-        hf.kind = b.dataset.kind;
-        hf.dist = "";
-        rerender(`#noteSeg button[data-kind="${b.dataset.kind}"]`);
-      }),
-  );
-  m.querySelectorAll("#noteQuick button").forEach(
-    (b) =>
-      (b.onclick = () => {
-        const { key, val } = b.dataset;
-        hf[key] = String(hf[key]) === val ? "" : val;
-        ui._histLimit = 50;
+        const { kind, key, val } = b.dataset;
+        /* 「すべて」は、文字での検索を除いて全部の絞り込みを外す。ほかは 1 つずつ入り切りする */
+        if (kind === "all") Object.assign(hf, { kind: "all", dist: "", tag: "", setupId: "", round: "" });
+        else if (kind) hf.kind = hf.kind === kind ? "all" : kind;
+        else hf[key] = String(hf[key]) === val ? "" : val;
         nativePulse("light");
         const x = b.parentElement.scrollLeft;
-        rerender(`#noteQuick button[data-key="${key}"][data-val="${CSS.escape(val)}"]`);
-        const row = $("#noteQuick");
+        rerender(kind ? `#noteSeg button[data-kind="${kind}"]` : `#noteSeg button[data-key="${key}"][data-val="${CSS.escape(val)}"]`);
+        const row = $("#noteSeg");
         if (row) row.scrollLeft = x;
       }),
   );
+  /* 開いている印は、読み上げ用の aria-expanded と、見た目と検査が読む open の両方に付ける */
+  const setDrawer = (open) => {
+    const drawer = $("#noteFilters");
+    drawer.hidden = !open;
+    drawer.toggleAttribute("open", open);
+    $("#noteFilterBtn").setAttribute("aria-expanded", String(open));
+  };
+  $("#noteFilterBtn").onclick = () => setDrawer($("#noteFilters").hidden);
   $("#histDist").onchange = (e) => {
     hf.dist = e.target.value;
     hf.kind = "all";
@@ -453,13 +479,13 @@ function renderHistory(m) {
   };
   $("#histSetup").onchange = (e) => {
     hf.setupId = e.target.value;
-    rerender(e.target.value ? "#histSetup" : ".historyFilters summary");
+    rerender(e.target.value ? "#histSetup" : "#noteFilterBtn");
   };
   $("#histRound").onchange = (e) => {
     hf.round = e.target.value;
-    rerender(e.target.value ? "#histRound" : ".historyFilters summary");
+    rerender(e.target.value ? "#histRound" : "#noteFilterBtn");
   };
-  $("#histClear").onclick = () => resetAllFilters(".historyFilters summary");
+  $("#histClear").onclick = () => resetAllFilters("#noteFilterBtn");
   const qInput = $("#histQuery"),
     qClear = $("#histQueryClear");
   let composing = false;

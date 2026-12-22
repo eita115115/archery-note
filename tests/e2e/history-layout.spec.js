@@ -22,16 +22,15 @@ for (const theme of ["light", "dark"]) {
     await expect(page.locator("#histList .historyRow")).toHaveCount(3);
     const first = await page.locator("#histList .historyRow").first().boundingBox();
     expect(first.y + first.height).toBeLessThan(600);
+    await page.getByTestId("history-filter-toggle").click();
     await expect(page.getByLabel("距離", { exact: true })).toBeVisible();
     await page.getByLabel("距離", { exact: true }).selectOption("70");
     await expect(page.getByLabel("距離", { exact: true })).toBeFocused();
     await expect(page.locator("#histList .historyRow")).toHaveCount(1);
-    await page.getByTestId("history-filter-toggle").focus();
-    await page.keyboard.press("Enter");
     await expect(filters).toHaveAttribute("open", "");
     await expect(page.locator("#histSetup")).toBeVisible();
     await page.locator("#histSetup").selectOption("__none");
-    await expect(page.getByTestId("history-filter-toggle")).toContainText("1条件");
+    await expect(page.getByTestId("history-filter-toggle")).toContainText("2条件");
     await expect(page.locator("#histSetup")).toBeFocused();
     await page.getByRole("button", { name: "絞り込みを解除" }).click();
     await expect(page.getByTestId("history-filter-toggle")).toContainText("すべて");

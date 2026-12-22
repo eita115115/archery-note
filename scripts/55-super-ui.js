@@ -34,31 +34,39 @@ const SuperRangeUI = (() => {
   }
 
   /* ---------- 記録中の計器の帯 ---------- */
+  const windIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8h10a3 3 0 1 0-3-3M2 12h17a3 3 0 1 0-3-3M4 16h10a3 3 0 1 1-3 3"/></svg>';
   const WIND_ARROW = { 向かい風: "↓", 追い風: "↑", 左から: "→", 右から: "←", 巻き風: "↻" };
   function windChipText(s) {
     const v = String(s.windSpeed == null ? "" : s.windSpeed).trim();
-    if (!s.windDir && !v) return "風";
-    return `${WIND_ARROW[s.windDir] || ""}${v || "風"}`;
+    if (v && Number(v) === 0) return "無風";
+    if (!v) return WIND_ARROW[s.windDir] ? `${WIND_ARROW[s.windDir]}${s.windDir}` : "風を記録";
+    return `${WIND_ARROW[s.windDir] || ""}${v} m/s`;
   }
   function mountActive(s) {
-    const ruler = $("#recRuler"), screen = $("#recScreen");
-    if (!ruler || !screen) return;
+    const screen = $("#recScreen");
+    if (!screen) return;
     const target = sessionInputMode(s) !== "score";
+    const pace = document.createElement("div");
+    pace.className = "sxPace";
+    pace.id = "sxPace";
+    pace.dataset.testid = "super-pace";
+    screen.querySelector(".tot").before(pace);
     const strip = document.createElement("div");
-    strip.className = "sxStrip";
+    strip.className = "recRail";
     strip.id = "sxStrip";
     strip.dataset.testid = "super-strip";
-    strip.innerHTML = `<div class="sxPace" id="sxPace" data-testid="super-pace"></div>
-      <div class="sxTools">
-        ${target ? `<button type="button" class="sxTool" id="sxGhost" data-testid="super-ghost" aria-label="グルーピングの広がりを的に重ねる" aria-pressed="${db.settings.ghostOverlay === true}">広がり</button>` : ""}
-        <button type="button" class="sxTool" id="sxWind" data-testid="super-wind" aria-haspopup="dialog"></button>
-        <button type="button" class="sxTool" id="sxField" data-testid="super-field" aria-label="屋外で見やすい表示" aria-pressed="${db.settings.fieldMode === true}">屋外</button>
-      </div>
+    strip.innerHTML = `<button type="button" class="sxTool" id="sxWind" data-testid="super-wind" aria-haspopup="dialog">${windIcon}<span></span></button>
+      ${target ? `<button type="button" class="sxTool" id="sxGhost" data-testid="super-ghost" aria-label="グルーピングの広がりを的に重ねる" aria-pressed="${db.settings.ghostOverlay === true}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="10" ry="7" stroke-dasharray="4 2" transform="rotate(-32 12 12)"/><circle cx="12" cy="12" r="2"/></svg>広がり</button>` : ""}
+      <button type="button" class="sxTool" id="sxField" data-testid="super-field" aria-label="屋外で見やすい表示" aria-pressed="${db.settings.fieldMode === true}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 1v4m0 14v4M1 12h4m14 0h4M4 4l3 3m10 10 3 3M4 20l3-3M17 7l3-3"/></svg>屋外</button>
       <div class="sxHud" id="sxHud" data-testid="super-hud" hidden></div>`;
-    ruler.after(strip);
+    $("#recDeskPanel").before(strip);
     if (target) {
       const marks = $("#tgmarks");
       if (marks) {
+        // 拡大窓も同じ輪を参照する。過去の矢と広がりは複製しない。
+        $("#tgmain > g").id = "recFace";
         const layer = document.createElementNS("http://www.w3.org/2000/svg", "g");
         layer.setAttribute("class", "superGhostLayer");
         layer.setAttribute("id", "sxGhostLayer");
@@ -107,11 +115,46 @@ const SuperRangeUI = (() => {
     pace.innerHTML = `<span class="k">${p.free ? `${p.quota}射なら` : "ペース"}</span><span class="v"><b>${p.value == null ? "—" : p.value}</b><small> / ${p.max}</small></span>`;
     pace.title = p.avg == null ? "" : `平均 ${p.avg.toFixed(2)}点`;
     const wind = $("#sxWind");
-    wind.textContent = windChipText(s);
-    wind.classList.toggle("is-set", !!(s.windDir || s.windSpeed));
-    wind.setAttribute("aria-label", s.windDir || s.windSpeed ? `風 ${s.windDir || ""} ${s.windSpeed ? `${s.windSpeed}m/s` : ""}` : "風を記録する");
+    const label = windChipText(s);
+    wind.querySelector("span").textContent = label;
+    wind.setAttribute("aria-label", label === "風を記録" ? "風を記録する" : `風 ${label} を直す`);
+    renderTelemetry(s, p);
     drawGhost(s);
     aimEnd();
+  }
+  /* 指の移動中は座標だけを更新し、全射の集計は記録が変わったときに行う。 */
+  function renderTelemetry(s, p) {
+    const panel = $("#recDeskPanel");
+    if (!window.matchMedia("(min-width: 900px)").matches) {
+      if (panel.firstChild) panel.replaceChildren();
+      return;
+    }
+    const placed = sessionArrows(s).filter(arrowHasPos);
+    const stats = placed.length ? groupStats(placed) : null;
+    const end = s.ends[s.ends.length - 1], prev = s.ends[s.ends.length - 2];
+    const delta = end && prev && end.length === prev.length ? signed(sumScores(end) - sumScores(prev)) : "";
+    const last = end ? `${sumScores(end)}点${delta ? `（前のエンド比 ${delta}）` : ""}` : "確定前";
+    panel.innerHTML = `<div><span>${sessionInputMode(s) === "score" ? "1射平均" : `矢の中心・${placed.length}射`}</span>
+      <b>${sessionInputMode(s) === "score" ? (p.avg == null ? "—" : `${p.avg.toFixed(2)}点`) : stats ? anOffsetDirText(stats.mx, stats.my) : "位置の記録なし"}</b></div>
+      <div><span>${end ? `第${s.ends.length}エンド` : "前のエンド"}</span><b>${last}</b></div>
+      <div><span>記録した風</span><b>${s.windDir || String(s.windSpeed ?? "").trim() ? esc(windChipText(s)) : "未記録"}</b></div>
+      <div class="deskAim" id="deskAim"></div>`;
+  }
+  function deskAim(s, point, label) {
+    const box = $("#deskAim");
+    if (!box) return;
+    const coords = arrowHasPos(point);
+    const cut = coords && isLineCutting(point.x, point.y, s.faceD, s.faceType, activeArrowR(s));
+    let detail = "";
+    if (coords && $("#recFace") && (ui.selArrow >= 0 || $("#sxHud").classList.contains("is-live"))) {
+      const r = activeArrowR(s);
+      const half = Math.max(1.5, r * 6);
+      const y = point.y + (s.faceType === "triple" ? SPOT_Y[point.spot || 0] : 0);
+      detail = `<svg class="deskMagnifier" aria-hidden="true" viewBox="${point.x - half} ${-y - half} ${half * 2} ${half * 2}">
+        <use href="#recFace"/>${markCircle({ x: point.x, y }, s.faceD, "#15191C", "", "", r)}</svg>`;
+    }
+    box.innerHTML = `${detail}<span>${label}</span><b>${coords ? `X ${signed(point.x * 10)} · Y ${signed(point.y * 10)} mm · ${cut ? "線かみ" : "線なし"}`
+      : point ? `${esc(scoreLabel(point))}・位置なし` : "入力待ち"}</b>`;
   }
   /* 矢の中心の位置。gx, gy は的全体の座標（cm）。三つ目的は近いスポットの中心から測る */
   function hudHtml(s, gx, gy) {
@@ -125,9 +168,9 @@ const SuperRangeUI = (() => {
   function aim(s, p, opts) {
     const hud = $("#sxHud");
     if (!hud) return;
-    if (opts && opts.out) { hud.hidden = true; return; }
+    if (opts && opts.out) { aimEnd(); return; }
     hud.classList.add("is-live");
-    hud.classList.toggle("to-right", db.settings.lensSide === "left");
+    if ($("#deskAim")) deskAim(s, hitFromGlobal(+p.x.toFixed(2), +p.y.toFixed(2), s.faceD, s.faceType, activeArrowR(s)), "入力中");
     hud.innerHTML = hudHtml(s, +p.x.toFixed(2), +p.y.toFixed(2));
     hud.hidden = false;
   }
@@ -135,18 +178,21 @@ const SuperRangeUI = (() => {
   function aimEnd() {
     const hud = $("#sxHud"), s = db.active;
     if (!hud || !s) return;
-    const a = ui.selArrow >= 0 ? activeEditArr(s)[ui.selArrow] : null;
-    hud.classList.remove("is-live", "to-right");
+    const arr = activeEditArr(s);
+    const a = ui.selArrow >= 0 ? arr[ui.selArrow] : null;
+    const last = arr.length ? arr : s.ends[s.ends.length - 1] || [];
+    hud.classList.remove("is-live");
+    deskAim(s, a || last[last.length - 1], a ? `${ui.selArrow + 1}射目を修正中` : "直近の矢");
     hud.hidden = !arrowHasPos(a);
     if (!hud.hidden) hud.innerHTML = hudHtml(s, +a.x, +(+a.y + (s.faceType === "triple" ? SPOT_Y[a.spot || 0] : 0)).toFixed(2));
   }
   function openWindSheet(s) {
     const q = db.settings.quickWind;
-    const has = s.windDir || s.windSpeed;
+    const has = s.windDir || String(s.windSpeed ?? "").trim();
     /* dir: "" = 無風、null = 風速だけ記録されていて風向は未選択。speed: null = 風速が未記録。触っていない欄は元のまま残す */
     const v0 = parseFloat(s.windSpeed);
     let dir = has ? s.windDir || (v0 > 0 ? null : "") : (q && WIND_ARROW[q.dir] && q.dir) || "";
-    let speed = has ? (Number.isFinite(v0) ? v0 : null) : (q && Number.isFinite(+q.speed) && +q.speed) || 2;
+    let speed = has ? (Number.isFinite(v0) ? v0 : null) : q && Number.isFinite(+q.speed) ? +q.speed : 2;
     let moved = !has;
     const ovl = document.createElement("div");
     ovl.className = "ovl";
@@ -165,7 +211,7 @@ const SuperRangeUI = (() => {
       ovl.querySelectorAll("[data-dir]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.dir === dir)));
     };
     range.oninput = () => { speed = +range.value; moved = true; paint(); };
-    ovl.querySelectorAll("[data-dir]").forEach((b) => (b.onclick = () => { if (dir === "" && !speed) { speed = 2; range.value = "2"; moved = true; } dir = b.dataset.dir; paint(); }));
+    ovl.querySelectorAll("[data-dir]").forEach((b) => (b.onclick = () => { if (dir === "" && !speed && b.dataset.dir) { speed = 2; range.value = "2"; moved = true; } dir = b.dataset.dir; paint(); }));
     ovl.querySelector("#sxWindNo").onclick = () => closeModal(ovl);
     ovl.querySelector("#sxWindOk").onclick = () => {
       /* シートを開いているあいだに別の画面の保存を読み込むと、記録の実体が入れ替わる。いまの記録に書く */
@@ -217,10 +263,49 @@ const SuperRangeUI = (() => {
     </div>`;
   }
 
-  /* ---------- マッチ練習 ----------
-     途中の試合はメモリに置き、画面を閉じても続きから再開できる（アプリを終えると消える）。
-     終わった試合は、選んだときだけ点数だけの練習として残す */
-  let live = null;
+  /* 対戦中の控えはこのタブだけ。ノートへ保存、または消すときに外す。 */
+  const matchKey = "archeryNote.match.v1";
+  let live = null, blockingUpdate = false, storageWarned = false;
+  function syncMatch() {
+    const pending = !!live && !live.savedId;
+    if (pending !== blockingUpdate) {
+      blockingUpdate = pending;
+      if (pending) beginActiveWorkflow();
+      else endActiveWorkflow();
+    }
+    try {
+      if (pending) sessionStorage.setItem(matchKey, JSON.stringify(live));
+      else sessionStorage.removeItem(matchKey);
+    } catch (_) {
+      if (!storageWarned) toast("対戦の控えを更新できません。読み込み直す前に結果を残してください");
+      storageWarned = true;
+    }
+  }
+  function restoreMatch() {
+    if (!matchApi()) return;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(matchKey));
+      if (!saved || saved.savedId) return;
+      const st = saved.state;
+      const arrow = (a) => a && Number.isInteger(a.s) && a.s >= 0 && a.s <= 10;
+      const group = (g) => Array.isArray(g) && g.length <= 3 && g.every(arrow);
+      if (!st || !Object.prototype.hasOwnProperty.call(FORMATS, st.format) || st.arrowsPerEnd !== 3 ||
+          !["playing", "shootoff", "finished"].includes(st.status) ||
+          !Number.isFinite(saved.face.faceD) || saved.face.faceD <= 0 || !Number.isFinite(saved.arrowR) ||
+          !group(saved.cur) || (saved.shot && !arrow(saved.shot)) || !st.ghostEnds.every(group) ||
+          !st.sets.every((x) => group(x.userArrows) && group(x.opponentArrows)) ||
+          !st.shootoffs.every((x) => arrow(x.userArrow) && arrow(x.opponentArrow))) return;
+      // 合計やセット点は控えの値を表示せず、確定した射から同じ手順で再計算する。
+      const api = matchApi();
+      let state = api.createMatch({ format: st.format, arrowsPerEnd: 3, opponentMode: st.opponentMode,
+        targetAvg: st.targetAvg, ghostSession: { ends: st.ghostEnds } });
+      for (const set of st.sets) state = api.scoreSet(state, set.userArrows, set.opponentArrows);
+      for (const shot of st.shootoffs) state = api.resolveShootoff(state, shot.userArrow, shot.opponentArrow);
+      if (state.status !== st.status) return;
+      live = { ...saved, state };
+      syncMatch();
+    } catch (_) { /* 壊れた控えやタブ内保存が使えない場合も、通常の記録は開ける。 */ }
+  }
   const FORMATS = { recurve_set: "リカーブ（セット）", compound_15: "コンパウンド（15射）" };
   const matchApi = () => { const A = analytics(); return A && A.match ? A.match : null; };
   const ghostList = () => sessionsByDateDesc().filter((s) => !isFieldFace(s.faceType) && sessionArrows(s).length >= 3).slice(0, 40);
@@ -231,16 +316,37 @@ const SuperRangeUI = (() => {
       return `<span class="mCell ${a ? scoreZoneClass(a, "single") : "is-empty"}">${esc(arrowText(a))}</span>`;
     }).join("");
   }
-  function mountHome(m, o) {
-    if ((o && o.firstRun) || !matchApi()) return;
-    const sec = document.createElement("section");
-    sec.className = "vsec matchCard";
-    sec.dataset.testid = "match-card";
-    sec.innerHTML = `<div class="vsecH"><h2>マッチ戦</h2><span class="aside">過去の自分と対戦</span></div>
-      <button type="button" class="lrow link" id="matchOpen" data-testid="match-open"><span class="lmain"><b>${live ? `続きから（${scoreText(live.state)}）` : "対戦を始める"}</b><span>${live ? esc(FORMATS[live.state.format]) : "リカーブのセット戦と、コンパウンドの 15射"}</span></span>${NOTE_GO}</button>`;
-    const recent = m.querySelector('[data-testid="home-recent"]');
-    if (recent) recent.before(sec); else m.append(sec);
-    sec.querySelector("#matchOpen").onclick = () => (live ? openMatch() : openMatchSetup());
+  function mountHome(m, sess) {
+    const launch = m.querySelector(".homeLaunch");
+    if (!launch) return;
+    const resume = live && !live.savedId;
+    if (resume) {
+      const label = live.state.status === "finished" ? "対戦の結果を見る" : "対戦を再開する";
+      launch.insertAdjacentHTML("afterbegin", `<button type="button" class="homeResume" id="matchResume" data-testid="match-resume">
+        <span>${label}<small>${esc(live.oppName)} と対戦</small></span><b>${scoreText(live.state)}</b>${icon("chevron")}</button>`);
+      $("#matchResume").onclick = openMatchEntry;
+    }
+    launch.querySelector(".homeHero").insertAdjacentHTML("afterend", `<div class="homeActions" role="group" aria-label="今日の練習" data-testid="match-card">
+      <button type="button" id="matchOpen" data-testid="match-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21 20 4m-6 0h6v6M4 4l6 6m4 4 7 7M4 10V4h6"/></svg>対戦する</button>
+      <button type="button" id="homeForm" data-testid="home-form">${icon("camera")}射型を撮る</button>
+      <button type="button" id="homeWind" data-testid="home-wind">${windIcon}風を試す</button></div>`);
+    $("#matchOpen").onclick = openMatchEntry;
+    $("#homeForm").onclick = openFormEntry;
+    $("#homeWind").onclick = () => {
+      if (typeof SuperAnalysisUI !== "undefined" && SuperAnalysisUI.openWindLab) {
+        const c = sess || startConditionFrom(null);
+        SuperAnalysisUI.openWindLab({ sess, setupId: c.setupId, dist: c.dist, faceD: c.faceD, faceType: c.faceType });
+      } else showAnalysisTab("impact");
+    };
+  }
+  function openMatchEntry() {
+    if (!matchApi()) { toast("対戦を読み込めませんでした"); return; }
+    if (live) openMatch();
+    else openMatchSetup();
+  }
+  function openFormEntry() {
+    showAnalysisTab("form");
+    window.scrollTo(0, 0);
   }
   function scoreText(st) {
     return st.format === "compound_15" ? `${st.userTotal} - ${st.opponentTotal}` : `${st.userPoints} - ${st.opponentPoints}`;
@@ -249,7 +355,7 @@ const SuperRangeUI = (() => {
     const list = ghostList();
     const last = list[0];
     const c = { format: "recurve_set", mode: list.length ? "ghost" : "target", ghostId: last ? last.id : "", avg: 9 };
-    if (last) c.avg = Math.round((sumScores(sessionArrows(last)) / sessionArrows(last).length) * 10) / 10;
+    if (last) c.avg = clamp(Math.round((sumScores(sessionArrows(last)) / sessionArrows(last).length) * 10) / 10, 5, 10);
     const ovl = document.createElement("div");
     ovl.className = "ovl";
     ovl.innerHTML = `<div class="sheet matchSetup" data-testid="match-setup"><h3>マッチ戦</h3>
@@ -312,8 +418,12 @@ const SuperRangeUI = (() => {
     ovl.setAttribute("aria-label", "マッチ戦");
     /* 描き直すとボタンごと入れ替わるので、次に使う部品へフォーカスを戻す（キーボードと読み上げのため） */
     const paint = () => {
+      syncMatch();
       const had = root.contains(document.activeElement);
+      const sets = root.querySelector(".mSets");
+      const scroll = sets && sets.scrollTop;
       root.innerHTML = matchHtml();
+      if (scroll) root.querySelector(".mSets").scrollTop = scroll;
       bind();
       if (!had) return;
       const next = root.querySelector(live.shot ? "#mSoEnd" : "[data-key]:not(:disabled), #mEnd:not(:disabled), #mTarget, #mSave, #mAgain");
@@ -322,6 +432,7 @@ const SuperRangeUI = (() => {
     const drop = async () => {
       if (live.state.arrowCount + live.cur.length && !live.savedId && !(await appConfirm("この対戦をやめて消しますか？練習には残りません。", { danger: true, okLabel: "やめて消す", cancelLabel: "続ける" }))) return;
       live = null;
+      syncMatch();
       close();
     };
     const bind = () => {
@@ -344,9 +455,16 @@ const SuperRangeUI = (() => {
         live.cur = [];
         nativePulse("success");
         paint();
-        root.scrollTop = 0;
+        root.scrollTop = root.querySelector(".mSets").scrollTop = 0;
       });
-      on("#mAgain", () => { live = null; closeModal(ovl); openMatchSetup(); });
+      on("#mAgain", async () => {
+        if (!live.savedId && !(await appConfirm("この結果を残さずに、次の対戦を始めますか？今の結果は消えます。",
+          { danger: true, okLabel: "残さずに進む", cancelLabel: "結果に戻る" }))) return;
+        live = null;
+        syncMatch();
+        close();
+        openMatchSetup();
+      });
       on("#mSave", () => { saveMatch(); paint(); });
       bindShootoff(root, paint);
     };
@@ -368,21 +486,22 @@ const SuperRangeUI = (() => {
     const full = live.cur.length >= st.arrowsPerEnd;
     const keys = scoreKeyDefs("single").map((k) => `<button type="button" class="key ${scoreZoneClass(k, "single")}${k.id === "M" ? " is-miss" : ""}" data-key="${k.id}" aria-label="${k.name}"${full ? " disabled" : ""}>${k.label}</button>`).join("");
     const curTotal = sumScores(live.cur);
-    const play = `<div class="mNow"><div class="mArr big" data-testid="match-current">${cellsHtml(live.cur, st.arrowsPerEnd)}</div><b class="mNowSum">${live.cur.length ? curTotal : "—"}</b></div>
+    const play = `<div class="mPlay"><div class="mNow"><span>今回</span><div class="mArr big" data-testid="match-current">${cellsHtml(live.cur, st.arrowsPerEnd)}</div><b class="mNowSum">${live.cur.length ? curTotal : "—"}</b></div>
       <div class="keys mKeys" role="group" aria-label="得点キー">${keys}</div>
-      <div class="dockRow t2"><button type="button" class="btn ghost" id="mUndo"${live.cur.length ? "" : " disabled"}>取消</button><button type="button" class="btn" id="mEnd" data-testid="match-end"${full ? "" : " disabled"}>${full ? "確定して相手の矢を見る" : `あと${st.arrowsPerEnd - live.cur.length}射`}</button></div>`;
+      <div class="dockRow t2"><button type="button" class="btn ghost" id="mUndo"${live.cur.length ? "" : " disabled"}>取消</button><button type="button" class="btn" id="mEnd" data-testid="match-end"${full ? "" : " disabled"}>${full ? "確定して相手の矢を見る" : `あと${st.arrowsPerEnd - live.cur.length}射`}</button></div></div>`;
     const finish = `<div class="mFinish">${live.savedId ? `<p class="fact" role="status">点数だけの練習として、ノートに残しました。</p>` : `<button type="button" class="btn pri" id="mSave" data-testid="match-save">練習としてノートに残す</button>`}
       <button type="button" class="btn sec" id="mAgain">もう一度対戦する</button>${live.savedId ? "" : `<button type="button" class="btn ghost" id="mDrop">残さずに閉じる</button>`}</div>`;
     return `<div class="subTop"><button type="button" class="backBtn" id="mBack">${REC_CHEVRON}記録</button>${done ? "" : `<button type="button" class="txtBtn" id="mDrop">対戦をやめる</button>`}</div>
-      <div class="mWrap"><div class="mMain">
-      <header class="mBoard" data-testid="match-board" data-status="${st.status}"><h3>${status}</h3>
-        <div class="mScore" aria-label="あなた ${a}、相手 ${b}"><b class="${a > b ? "lead" : ""}">${a}</b><i>-</i><b class="${b > a ? "lead" : ""}">${b}</b></div>
+      <div class="mWrap${!done && st.status === "playing" ? " is-playing" : ""}">
+      <header class="mBoard" data-testid="match-board" data-status="${st.status}"><h3>${status} · ${compound ? "合計点" : "セット点"}</h3>
+        <div class="mScore${a === b ? " is-tied" : ""}" aria-live="polite" aria-label="あなた ${a}、相手 ${b}"><b class="${a > b ? "lead" : ""}">${a}</b><i>-</i><b class="${b > a ? "lead" : ""}">${b}</b></div>
         <div class="mNames"><span>あなた</span><span>${esc(live.oppName)}</span></div></header>
-      ${done ? finish : st.status === "shootoff" ? shootoffHtml() : play}
-      </div><section class="mSets" data-testid="match-sets"><div class="mSetsH"><span>あなた</span><span>${compound ? "差" : "点"}</span><span>相手</span></div>
+      ${done ? finish : st.status === "shootoff" ? shootoffHtml() : ""}
+      <section class="mSets" data-testid="match-sets"><div class="mSetsH"><span>あなた</span><span>${compound ? "差" : "セット点"}</span><span>相手</span></div>
+        ${st.shootoffs.slice().reverse().map((x) => `<div class="mSet so"><span class="no">1射</span><span class="mArr">${cellsHtml([x.userArrow], 1)}</span><b>${soDist(x.userArrow)}</b><span class="pt">${x.winner ? "" : "同じ"}</span><b>${soDist(x.opponentArrow)}</b><span class="mArr opp">${cellsHtml([x.opponentArrow], 1)}</span></div>`).join("")}
         ${st.sets.length ? st.sets.map((x, i) => setRowHtml(x, i, compound)).reverse().join("") : `<p class="basis">3射を入れて確定すると、相手の矢と並びます。</p>`}
-        ${st.shootoffs.map((x) => `<div class="mSet so"><span class="no">1射</span><span class="mArr">${cellsHtml([x.userArrow], 1)}</span><b>${soDist(x.userArrow)}</b><span class="pt">${x.winner ? "" : "同じ"}</span><b>${soDist(x.opponentArrow)}</b><span class="mArr opp">${cellsHtml([x.opponentArrow], 1)}</span></div>`).join("")}
-      </section></div>`;
+      </section>
+      ${st.status === "playing" ? play : ""}</div>`;
   }
   const soDist = (a) => (arrowHasPos(a) ? `${Math.round(Math.hypot(a.x, a.y) * 10)}mm` : "—");
   function shootoffHtml() {
@@ -446,5 +565,5 @@ const SuperRangeUI = (() => {
     nativePulse("success");
   }
 
-  return Object.freeze({ mountHome, mountActive, refreshActive, aim, aimEnd, scoreRingHtml, gearPlateHtml, openMatchSetup, spreadModel, spreadSvg, signed });
+  return Object.freeze({ mountHome, mountActive, refreshActive, aim, aimEnd, scoreRingHtml, gearPlateHtml, openMatchSetup, openMatchEntry, openFormEntry, restoreMatch, spreadModel, spreadSvg, signed });
 })();

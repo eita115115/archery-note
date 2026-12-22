@@ -136,9 +136,11 @@ test("setup spec table shows the stored values, the recording pill, other setups
     "記録に使用中",
   );
   await expect(spec(page, "bow")).toHaveText(MAIN.bow);
-  await expect(spec(page, "limbs")).toHaveText("架空のリム 68・実測 36.5ポンド");
+  await expect(spec(page, "limbs")).toHaveText("架空のリム 68");
+  await expect(spec(page, "poundage")).toHaveText("36.5ポンド");
+  await expect(spec(page, "shaftSpine")).toHaveText("620番");
   await expect(spec(page, "drawLength")).toHaveText("28.5インチ");
-  await expect(spec(page, "arrow")).toHaveText("EASTON X10・620番・28.5インチ");
+  await expect(spec(page, "arrow")).toHaveText("EASTON X10・28.5インチ");
   await expect(spec(page, "arrowDia")).toHaveText("5.7mm線の判定に使います");
   await expect(spec(page, "pointWeight")).toHaveText("100グレイン");
   await expect(spec(page, "brace")).toHaveText("22.3cm");
@@ -148,7 +150,7 @@ test("setup spec table shows the stored values, the recording pill, other setups
   /* データに無い項目（サイトの銘柄）は行を作らない。残りの入力済み項目は「ほかの項目」 */
   await expect(page.locator('[data-testid="gear-spec-sheet"] [data-spec="sight"]')).toHaveCount(0);
   const more = page.getByTestId("gear-spec-more");
-  await expect(more.locator("summary")).toHaveText("ほかの項目（1件）");
+  await expect(more.locator("summary")).toHaveText("全スペックを見る（ほか 6件）");
   await more.locator("summary").click();
   await expect(more.locator('[data-spec="stabilizer"] .lv')).toHaveText("架空のスタビライザー");
   await expect(page.getByTestId("gear-spec-notes").locator("p")).toHaveText(MAIN.notes);
