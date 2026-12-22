@@ -137,7 +137,7 @@ function historyRowHtml(s, changes) {
   return `<button type="button" class="entry noteEntry historyRow" data-kind="session" data-id="${esc(s.id)}" data-testid="history-row">
     ${noteDayCellHtml(s.date)}
     <span class="entryBody">
-      <span class="hd"><b>${historyDistanceLabel(s.dist)}・${all.length}射</b><span class="sc1">${total}<small>点</small></span></span>
+      <span class="hd"><b>${historyDistanceLabel(s.dist)}・${all.length}射</b>${typeof SuperRangeUI !== "undefined" ? SuperRangeUI.scoreRingHtml(s) : ""}<span class="sc1">${total}<small>点</small></span></span>
       <span class="meta">${esc(meta.filter(Boolean).join("・"))}</span>
       ${note ? `<span class="txt">${esc(note)}</span>` : ""}
       ${noteChangesHtml(changes)}
@@ -288,6 +288,7 @@ function historyListBodyHtml(all, hf, dayChanges) {
     (!hf.dist || String(s.dist) === String(hf.dist)) &&
     (!hf.round || (s.round || "free") === hf.round);
   const items = all.filter((it) => {
+    if (hf.tag && !((it.kind === "memo" ? it.n : it.s).tags || []).includes(hf.tag)) return false;
     if (it.kind === "memo") {
       if (sessionOnly || hf.kind === "rec") return false;
       return noteItemMatchesQuery(it, qTokens, dayChanges);
@@ -296,7 +297,7 @@ function historyListBodyHtml(all, hf, dayChanges) {
     if (!sessionOk(it.s)) return false;
     return noteItemMatchesQuery(it, qTokens, dayChanges);
   });
-  const filtered = sessionOnly || hf.kind !== "all" || qTokens.length > 0;
+  const filtered = sessionOnly || !!hf.tag || hf.kind !== "all" || qTokens.length > 0;
   const monthCounts = new Map();
   items.forEach((it) => {
     if (it.kind !== "session") return;
@@ -322,12 +323,33 @@ function historyListBodyHtml(all, hf, dayChanges) {
         <button type="button" class="btn" id="histEmptyCta">記録タブへ</button>
       </div>`;
 }
+/* 1 回押すだけの絞り込み（距離・タグ・弓具）。もう一度押すと外れる。候補が 2 つ以上あるものだけを出す */
+function noteQuickChipsHtml(all, hf, dists) {
+  const tags = new Set();
+  all.forEach((it) => {
+    const own = (it.kind === "memo" ? it.n : it.s).tags;
+    if (Array.isArray(own)) own.forEach((t) => typeof t === "string" && t && tags.add(t));
+  });
+  const used = new Set(all.filter((it) => it.kind === "session").map((it) => it.s.setupId));
+  const setups = (db.setups || []).filter((x) => x && used.has(x.id));
+  const chip = (key, val, label) =>
+    `<button type="button" class="quickChip" data-key="${key}" data-val="${esc(val)}" aria-pressed="${String(hf[key]) === String(val)}">${esc(label)}</button>`;
+  const chips = [
+    ...(dists.length > 1 ? dists.map((d) => chip("dist", d, historyDistanceLabel(d))) : []),
+    ...[...tags].map((t) => chip("tag", t, t)),
+    ...(setups.length > 1 ? setups.map((x) => chip("setupId", x.id, x.name)) : []),
+  ];
+  return chips.length
+    ? `<div class="quickRow" id="noteQuick" role="group" aria-label="すぐに絞り込む" data-testid="notes-quick-filters">${chips.join("")}</div>`
+    : "";
+}
 function renderHistory(m) {
   const all = noteItems();
   if (!ui.histFilter) ui.histFilter = { setupId: "", dist: "", round: "", kind: "all", q: "" };
   const hf = ui.histFilter;
   if (hf.kind !== "rec" && hf.kind !== "memo") hf.kind = "all";
   if (typeof hf.q !== "string") hf.q = "";
+  if (typeof hf.tag !== "string") hf.tag = "";
   /* 絞り込んでいた弓具を消したら「すべて」に戻す（選ぶ欄は「すべて」と出るのに、消した弓具で絞ったままになっていた） */
   if (hf.setupId && hf.setupId !== "__none" && !(db.setups || []).some((x) => x && x.id === hf.setupId)) hf.setupId = "";
   const sessions = all.filter((it) => it.kind === "session").map((it) => it.s);
@@ -344,6 +366,7 @@ function renderHistory(m) {
       ${seg("all", "すべて")}${seg("rec", "練習")}${seg("memo", "メモあり")}
       <span class="segPick${hf.dist ? " on" : ""}"><select id="histDist" aria-label="距離" data-testid="notes-filter-dist"${dists.length ? "" : " disabled"}><option value="">距離</option>${dists.map((d) => `<option value="${esc(d)}" ${String(hf.dist) === String(d) ? "selected" : ""}>${historyDistanceLabel(d)}</option>`).join("")}</select></span>
     </div>
+    ${noteQuickChipsHtml(all, hf, dists)}
     <div class="noteSearch">
       <svg class="noteSearchIco" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="butt" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.2"/><path d="M15.4 15.4 20.5 20.5"/></svg>
       <input type="search" class="inp" id="histQuery" data-testid="notes-search" value="${esc(hf.q)}" placeholder="メモ・タグ・弓具・天気で探す" aria-label="ノートを文字で探す">
@@ -368,7 +391,7 @@ function renderHistory(m) {
     if (el) el.focus({ preventScroll: true });
   };
   const resetAllFilters = (focusSel) => {
-    ui.histFilter = { setupId: "", dist: "", round: "", kind: "all", q: "" };
+    ui.histFilter = { setupId: "", dist: "", round: "", kind: "all", q: "", tag: "" };
     rerender(focusSel);
   };
   const bindList = () => {
@@ -408,6 +431,19 @@ function renderHistory(m) {
         hf.kind = b.dataset.kind;
         hf.dist = "";
         rerender(`#noteSeg button[data-kind="${b.dataset.kind}"]`);
+      }),
+  );
+  m.querySelectorAll("#noteQuick button").forEach(
+    (b) =>
+      (b.onclick = () => {
+        const { key, val } = b.dataset;
+        hf[key] = String(hf[key]) === val ? "" : val;
+        ui._histLimit = 50;
+        nativePulse("light");
+        const x = b.parentElement.scrollLeft;
+        rerender(`#noteQuick button[data-key="${key}"][data-val="${CSS.escape(val)}"]`);
+        const row = $("#noteQuick");
+        if (row) row.scrollLeft = x;
       }),
   );
   $("#histDist").onchange = (e) => {

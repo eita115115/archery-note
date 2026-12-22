@@ -830,6 +830,7 @@ function formV2BeginCapture(S) {
     };
     if (S.keepVideo) formV2StartRec(S);
     formV2RecButton(S);
+    if (typeof SuperFormV3UI !== "undefined") SuperFormV3UI.mountCapture(S);
   });
 }
 function formV2CaptureCount(S) {
@@ -849,6 +850,7 @@ function formV2CaptureTick(S, rel, lms) {
   }
   state.textContent = text;
   state.classList.toggle("warn", warn);
+  if (typeof SuperFormV3UI !== "undefined") SuperFormV3UI.captureTick(S, rel, lms);
 }
 /* 動画（design.md 2.10）: 撮りながらメモリにためる。アプリの中には保存しない */
 function formV2StartRec(S) {
@@ -1231,6 +1233,7 @@ function formV2PaintResult(S) {
       for (const r of S.records) { r.date = date.value; r.ts = (r.ts || old.getTime()) + shift; r.sessionId = null; r.setupId = null; }
       formV2Rerender(S);
     };
+    if (typeof SuperFormV3UI !== "undefined") SuperFormV3UI.mountResult(S);
   });
 }
 
@@ -1400,6 +1403,7 @@ function formV2PaintReview(S) {
     };
     const draw = () => {
       if (!R.on) return;
+      if (typeof SuperFormV3UI !== "undefined") SuperFormV3UI.reviewTick(S);
       const w = fr.w || v.videoWidth || 720, h = fr.h || v.videoHeight || 1280;
       if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
       const ctx = cv.getContext("2d"), f = S.buffer.at(R.pos), lw = Math.max(3, w / 180);
@@ -1518,6 +1522,7 @@ function formV2PaintReview(S) {
     }));
     const saveBtn = root.querySelector("#fv2RevSave");
     if (saveBtn) saveBtn.onclick = () => formV2ShareVideo(S);
+    if (typeof SuperFormV3UI !== "undefined") SuperFormV3UI.mountReview(S, { seek, stepBy });
     draw();
   });
 }

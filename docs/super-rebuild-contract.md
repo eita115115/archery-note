@@ -12,12 +12,12 @@
 
 ## 2. File Ownership (Strictly Non-Overlapping)
 
-| Owner | Files |
-|---|---|
-| **Domain A (`gpt-6.3-astra`)** | `sw.js`, `scripts/10-storage-native.js`, `scripts/44-form-v3-core.js`, `scripts/45-super-analytics.js`, `tools/check-super-engines.js` |
-| **Domain B (`claude-opus-5-6`)** | `index.html`, `style.css`, `style.min.css`, `scripts/55-super-ui.js`, `scripts/56-super-analysis-ui.js`, `scripts/57-super-form-v3-ui.js`, and integration hooks in `scripts/50-record-view.js`, `scripts/47-form-v2-view.js`, `scripts/60-history-sight-view.js`, `scripts/70-gear-settings.js`, `scripts/90-init.js` |
-| **Integration (Parent)** | Adding the 5 new script paths into `sw.js` (`APP_SCRIPTS`), `tools/build-native-web.js`, and `tools/check-distribution.js` (`check:pwa` / `check:distribution` alignment), merging both worktrees, running full verification |
-| **Frozen (Neither touches)** | `scripts/20-scoring.js`, `scripts/30-target-svg.js`, `scripts/40-analysis-physics.js`, `scripts/44-form-analyze.js`, `scripts/44-form-record.js`, `scripts/45-analysis-core.js`, `scripts/46-form-core.js`, `scripts/47-form-view.js`, `scripts/48-gamification.js`, `scripts/49-todays-result.js`, `docs/super-rebuild-contract.md` |
+| Owner                            | Files                                                                                                                                                                                                                                                                                                                                |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Domain A (`gpt-6.3-astra`)**   | `sw.js`, `scripts/10-storage-native.js`, `scripts/44-form-v3-core.js`, `scripts/45-super-analytics.js`, `tools/check-super-engines.js`                                                                                                                                                                                               |
+| **Domain B (`claude-opus-5-6`)** | `index.html`, `style.css`, `style.min.css`, `scripts/55-super-ui.js`, `scripts/56-super-analysis-ui.js`, `scripts/57-super-form-v3-ui.js`, and integration hooks in `scripts/50-record-view.js`, `scripts/47-form-v2-view.js`, `scripts/60-history-sight-view.js`, `scripts/70-gear-settings.js`, `scripts/90-init.js`               |
+| **Integration (Parent)**         | Adding the 5 new script paths into `sw.js` (`APP_SCRIPTS`), `tools/build-native-web.js`, and `tools/check-distribution.js` (`check:pwa` / `check:distribution` alignment), merging both worktrees, running full verification                                                                                                         |
+| **Frozen (Neither touches)**     | `scripts/20-scoring.js`, `scripts/30-target-svg.js`, `scripts/40-analysis-physics.js`, `scripts/44-form-analyze.js`, `scripts/44-form-record.js`, `scripts/45-analysis-core.js`, `scripts/46-form-core.js`, `scripts/47-form-view.js`, `scripts/48-gamification.js`, `scripts/49-todays-result.js`, `docs/super-rebuild-contract.md` |
 
 ## 3. Script Load Order (`index.html`)
 
@@ -32,12 +32,14 @@ Insert the 5 new scripts in this exact order (keeping all existing scripts in th
 ## 4. Domain A Contract (Core Engines, Storage & Offline Runtime)
 
 ### 4.1 `sw.js`
+
 - Network-first with a **2,500ms timeout** (`Promise.race` / `AbortController`) falling back to `caches.match`, silently refreshing `CACHE` if the network resolves after the fallback.
 - Keep `POSE_CACHE` cache-first behavior unchanged.
 - Keep `const CACHE_PREFIX = "archery-note-v";` and the cleanup filter `key.startsWith(CACHE_PREFIX) && key !== CACHE` intact so `npm run check:pwa` passes.
 - **Leave `APP_SCRIPTS` unchanged in Worktree A** so `check:pwa` stays green in isolation (the parent integration commit updates `APP_SCRIPTS`, `tools/build-native-web.js`, and `tools/check-distribution.js` together).
 
 ### 4.2 `scripts/10-storage-native.js`
+
 - Add `ACTIVE_KEY = "archeryNote.active.v1"` fast-path persistence:
   - Expose `saveActiveFast(reason)` which writes ONLY `db.active` plus lightweight metadata (`{ rev, ts, active }`) so every arrow tap during active recording writes ~2 KB instead of full `db` (~1–2 MB for 1,000 sessions).
   - `load()` transparently restores the fresher `active` state from `ACTIVE_KEY` if its metadata is newer than the main `KEY` payload (without deleting or corrupting existing data).
@@ -48,6 +50,7 @@ Insert the 5 new scripts in this exact order (keeping all existing scripts in th
   - `quickWind: null`
 
 ### 4.3 `scripts/45-super-analytics.js` (Pure, zero DOM, frozen global `SuperAnalytics`)
+
 - Must not touch DOM, storage, or mutate inputs. Must ignore coordless arrows (`!coordIsNumber(a.x) || !coordIsNumber(a.y)`) in spatial calculations.
 - `computeImpactHeatmap(arrows, faceD, faceType, options?)`
   - Real Gaussian KDE density grid + exact 2x2 covariance eigen-decomposition for 50% / 90% CEP ellipses.
@@ -67,6 +70,7 @@ Insert the 5 new scripts in this exact order (keeping all existing scripts in th
   - `resolveShootoff(state, userArrow, oppArrow)` -> highest score wins; on equal score, smallest radial distance `Math.hypot(x, y)` wins
 
 ### 4.4 `scripts/44-form-v3-core.js` (Pure, zero DOM, frozen global `FormV3`)
+
 - Works seamlessly on BOTH raw packed capture frames AND stored `formAnalyses` v2 records/shot summaries. Must not touch DOM, storage, or mutate inputs.
 - `extractShotProfile(shot, traceOrFrames, options?)`
   - Returns: `{ index, kind, tReleaseMs, phases: [{ id, label, startMs, endMs, durationMs }], series: { tRelMs, drawLen, bowArmY, drawElbowY, anchorDrift }, tags: [{ code, label, severity }], consistencyScore, summary }`
@@ -78,6 +82,7 @@ Insert the 5 new scripts in this exact order (keeping all existing scripts in th
   - Returns: `{ idxA, idxB, profileA, profileB, poseA: { joints, segments }, poseB: { joints, segments }, jointDeltas: [{ joint, label, dx, dy, distTorso, estCm }], metricDiffs: [{ key, label, valA, valB, delta, unit, better }] }`
 
 ### 4.5 `tools/check-super-engines.js`
+
 - Comprehensive Node test suite covering every exported API and edge cases: 0/1/2 arrows, coordless arrows, triple/field faces, 5-5 shoot-off + closest-to-center tie-break, RK4 wind drift symmetry, sight curve interpolation, `FormV3` on both raw frames and stored v2 records, `ACTIVE_KEY` split-storage roundtrip, and quota-full indexed snapshot fallback. Exits `0` only when all assertions pass.
 
 ## 5. Domain B Contract (Optical Range Instrument UI & Interactive Studios)

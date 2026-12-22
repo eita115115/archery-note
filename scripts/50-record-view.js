@@ -790,6 +790,7 @@ function renderRecordHome(m) {
   document
     .querySelectorAll('[data-testid="home-recent-row"]')
     .forEach((b) => (b.onclick = () => openHistDetail(b.dataset.id)));
+  if (typeof SuperRangeUI !== "undefined") SuperRangeUI.mountHome(m, { paused, firstRun });
 }
 /* ---------- 記録の条件（全画面。docs/design/v5/design.md 4.1・試作 #start） ----------
    記録タブの「条件を変える」から開く。タブと画面名の行は隠す（style.css: html.subscreen）。
@@ -1961,11 +1962,13 @@ function renderAnalysis(m) {
   if (f.setupId && f.setupId !== "__none" && !db.setups.some((x) => x && x.id === f.setupId)) f.setupId = "";
   const allRows = buildAnalysisRows(db.sessions, db.setups, sessionMetrics);
   let html,
+    superSess = null,
     after = null;
   if (tab === "score") html = analysisScoreHtml(allRows, f);
   else if (tab === "impact") {
     const r = analysisImpactHtml();
     html = r.html;
+    superSess = r.sess;
     after = () => {
       const el = $("#anPlot");
       if (el && r.sess) plotSession(r.sess, el, { idPrefix: "an", plain: true });
@@ -1983,6 +1986,7 @@ function renderAnalysis(m) {
   } else html = analysisFormHtml(allRows, f);
   m.innerHTML = `<div class="anView" data-testid="analysis-view" data-tab="${tab}">${analysisTabHeadingHtml(tab)}${html}</div>`;
   if (after) after();
+  if (typeof SuperAnalysisUI !== "undefined") SuperAnalysisUI.mount(m.querySelector(".anView"), { tab, sess: superSess, filter: f, rows: allRows });
   const bindSelect = (id, apply) => {
     const el = document.getElementById(id);
     if (!el) return;
@@ -2461,6 +2465,7 @@ function renderActive(m) {
     ui.selArrow = -1;
     refreshActive();
   };
+  if (typeof SuperRangeUI !== "undefined") SuperRangeUI.mountActive(s);
   refreshActive();
 }
 /* エンド確定。旧版の「開いて直す」途中（editIndex）の記録は元の位置へ戻す */
@@ -2511,7 +2516,7 @@ function appendKeyArrow(def) {
   arr.push(rec);
   if (arr === s.cur) ui.freshArrow = arr.length - 1;
   nativePulse("light");
-  scheduleSave("arrow-add");
+  typeof saveActiveFast === "function" ? saveActiveFast("arrow-add") : scheduleSave("arrow-add");
   refreshActive();
   announceArrow(arr.length, rec);
 }
@@ -2531,7 +2536,7 @@ function pressScoreKey(id) {
   applyScoreKey(a, def);
   ui.selArrow = -1;
   nativePulse("light");
-  scheduleSave("score-replace");
+  typeof saveActiveFast === "function" ? saveActiveFast("score-replace") : scheduleSave("score-replace");
   refreshActive();
   announceArrow(n, a);
 }
@@ -2743,7 +2748,7 @@ function bindShotMeta(root, a) {
     no.oninput = (e) => {
       a.no = e.target.value.trim();
       /* キーストロークごとの全量書き込みを避ける（flush は pagehide 等で保証） */
-      scheduleSave("shot-meta");
+      typeof saveActiveFast === "function" ? saveActiveFast("shot-meta") : scheduleSave("shot-meta");
     };
     no.onchange = () => refreshActive();
   }
@@ -2758,7 +2763,7 @@ function bindShotMeta(root, a) {
           x.setAttribute("aria-pressed", String(on));
         });
         nativePulse("light");
-        scheduleSave("shot-meta");
+        typeof saveActiveFast === "function" ? saveActiveFast("shot-meta") : scheduleSave("shot-meta");
       }),
   );
 }
@@ -2819,7 +2824,7 @@ function openScoreOverrideSheet() {
     applyScoreKey(a, def);
     closeModal(ovl);
     nativePulse("light");
-    scheduleSave("score-override");
+    typeof saveActiveFast === "function" ? saveActiveFast("score-override") : scheduleSave("score-override");
     refreshActive();
     announceArrow(n, a);
   };
@@ -2900,6 +2905,7 @@ function refreshActive() {
   const sel = ui.selArrow;
   const scoreMode = sessionInputMode(s) === "score";
   drawActiveMarks(s);
+  if (typeof SuperRangeUI !== "undefined") SuperRangeUI.refreshActive(s, st);
   /* 状態行: 第Nエンド・何射目・合計 */
   $("#recEndN").textContent = st.allDone
     ? "全エンド確定"
@@ -3101,7 +3107,7 @@ function nudgeArrow(dirKey) {
   /* 動かしたら位置から採点し直す。手で直した点数は外す（矢円と点数をそろえる） */
   if (clearManualScore(a)) ui.recMsg = "位置どおりの点に戻しました";
   nativePulse("light");
-  scheduleSave("nudge");
+  typeof saveActiveFast === "function" ? saveActiveFast("nudge") : scheduleSave("nudge");
   refreshActive();
 }
 
@@ -3211,6 +3217,7 @@ function attachTargetInput(s) {
     /* 微調整モードでは実寸の矢円が見える倍率まで寄せる（線かみの目視確認用） */
     const z = fine ? clamp(arrowR * 12, w * 0.6, w * 2.2) : w * 2.2;
     lensSvg.setAttribute("viewBox", `${p.x - z} ${-p.y - z} ${2 * z} ${2 * z}`);
+    if (typeof SuperRangeUI !== "undefined") SuperRangeUI.aim(s, p, { out });
   }
   /* ルーペの固定位置（画面座標）。表示するときに1回だけ決め、入力中は動かさない */
   function placeLens() {
@@ -3254,6 +3261,7 @@ function attachTargetInput(s) {
     lens.classList.remove("fine", "cut", "miss");
     lensTag.classList.remove("fine", "cut", "miss", "is-cancel");
     lensTag.style.display = "none";
+    if (typeof SuperRangeUI !== "undefined") SuperRangeUI.aimEnd();
     if (!touchBlocked) stopTouchGuard();
   }
   function stopTouchGuard() {
@@ -3400,14 +3408,14 @@ function attachTargetInput(s) {
       if (clearManualScore(target)) ui.recMsg = "位置どおりの点に戻しました";
       if (rec.spot != null) target.spot = rec.spot;
       else delete target.spot;
-      scheduleSave("arrow-move");
+      typeof saveActiveFast === "function" ? saveActiveFast("arrow-move") : scheduleSave("arrow-move");
       refreshActive();
       announceArrow(ui.selArrow + 1, target);
       return;
     }
     arr.push(rec);
     if (arr === s.cur) ui.freshArrow = arr.length - 1;
-    scheduleSave("arrow-add");
+    typeof saveActiveFast === "function" ? saveActiveFast("arrow-add") : scheduleSave("arrow-add");
     refreshActive();
     announceArrow(arr.length, rec);
   }

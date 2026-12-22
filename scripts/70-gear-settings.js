@@ -1076,6 +1076,7 @@ function renderGear(m) {
   m.innerHTML = `<div class="gearView">
   <section class="vsec anFirst" data-testid="gear-active" data-id="${esc(s.id)}">
     <div class="vsecH gearHead"><h2><span data-testid="gear-active-name">${esc(s.name)}</span>${s.id === recId ? pill : ""}</h2><button type="button" class="txtBtn" id="gEdit" data-testid="gear-edit">編集</button></div>
+    ${typeof SuperRangeUI !== "undefined" ? SuperRangeUI.gearPlateHtml(s) : ""}
     <div class="specSheet" data-testid="gear-spec-sheet">${rows.map(gearSpecRowHtml).join("")}</div>
     ${others.length ? `<details class="gearMore" data-testid="gear-spec-more"><summary>ほかの項目（${others.length}件）</summary>${others.map(gearSpecRowHtml).join("")}</details>` : ""}
     ${memo ? `<div class="gearMemo" data-testid="gear-spec-notes"><span class="lk">メモ</span><p>${esc(memo)}</p></div>` : ""}
@@ -1343,7 +1344,7 @@ function applyTheme() {
   /* ブラウザ上部（ステータスバー）の色もテーマに合わせる。自動のときは端末の設定に任せる */
   document.querySelectorAll('meta[name="theme-color"]').forEach((m) => {
     const dark = t === "dark" || (t !== "light" && (m.getAttribute("media") || "").includes("dark"));
-    m.setAttribute("content", dark ? "#0a0b0d" : "#f5f5f7");
+    m.setAttribute("content", dark ? "#0b0d0f" : "#f3f0e7");
   });
 }
 /* 射場モード（3.3 AAAトグル）: outdoor-contrast-design.md「射場モードCSS」準拠。

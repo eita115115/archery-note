@@ -69,7 +69,16 @@ window.addEventListener("pagehide",()=>{ flushPendingSave(); flushSafetySnapshot
 /* 同じ端末の別の画面（タブ）が保存したら、この画面のデータを読み込み直す。この画面は起動したときのデータを持ったままなので、
    次に何か保存すると、別の画面で記録した練習を上書きして消していた。保留中のこの画面の書き込みは捨てる（新しいのは別の画面の内容） */
 window.addEventListener("storage",(e)=>{
-  if(e.key!==KEY || e.newValue==null) return;
+  /* 記録中の矢は別のキー（ACTIVE_KEY）へ先に書かれるので、そちらの更新にも合わせる */
+  const activeOnly=typeof ACTIVE_KEY!=="undefined" && e.key===ACTIVE_KEY;
+  if((e.key!==KEY && !activeOnly) || e.newValue==null) return;
+  if(activeOnly){
+    /* 矢だけの更新。ほかのデータは変わっていないので、入力途中のメモや保留中の保存は残したまま、記録中の分だけを合わせる */
+    db.active=load().active;
+    DB_REV++;
+    render();
+    return;
+  }
   if(typeof discardPendingSave==="function") discardPendingSave();
   db=load();
   DB_REV++;
