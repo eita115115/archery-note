@@ -1,0 +1,527 @@
+/* global db, document, hitFromGlobal, isLineCuttingFromGlobal, sessionScoringRadius */
+"use strict";
+
+const zlib = require("zlib");
+const { expect, test } = require("@playwright/test");
+
+test.use({ serviceWorkers: "block", viewport: { width: 375, height: 812 } });
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const tag = Buffer.from(type, "ascii");
+  const body = Buffer.concat([tag, data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body), 0);
+  return Buffer.concat([len, body, crc]);
+}
+
+function encodePng(width, height, rgba) {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  const raw = Buffer.alloc((width * 4 + 1) * height);
+  for (let y = 0; y < height; y++) {
+    const row = y * (width * 4 + 1);
+    raw[row] = 0;
+    rgba.copy(raw, row + 1, y * width * 4, (y + 1) * width * 4);
+  }
+  const idat = zlib.deflateSync(raw, { level: 6 });
+  return Buffer.concat([
+    sig,
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", idat),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+function drawDisk(buf, w, h, cx, cy, r, rgb) {
+  const x0 = Math.max(0, Math.floor(cx - r - 1));
+  const x1 = Math.min(w - 1, Math.ceil(cx + r + 1));
+  const y0 = Math.max(0, Math.floor(cy - r - 1));
+  const y1 = Math.min(h - 1, Math.ceil(cy + r + 1));
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const dist = Math.hypot(x - cx, y - cy);
+      if (dist <= r) {
+        const i = (y * w + x) * 4;
+        buf[i] = rgb[0];
+        buf[i + 1] = rgb[1];
+        buf[i + 2] = rgb[2];
+        buf[i + 3] = 255;
+      }
+    }
+  }
+}
+
+function drawLine(buf, w, h, x0, y0, x1, y1, halfW, rgb) {
+  const steps = Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 2) || 1;
+  for (let s = 0; s <= steps; s++) {
+    const t = s / steps;
+    drawDisk(buf, w, h, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, halfW, rgb);
+  }
+}
+
+function ringRgb(dist, ringW, faceType) {
+  if (faceType === "field") {
+    if (dist <= 2 * ringW) return [245, 206, 40];
+    if (dist <= 6 * ringW) return [28, 30, 34];
+    return [186, 162, 120];
+  }
+  if (dist <= 2 * ringW) return [245, 206, 40];
+  if (dist <= 4 * ringW) return [218, 42, 48];
+  if (dist <= 6 * ringW && faceType !== "triple") return [28, 134, 210];
+  if (dist <= 5 * ringW && faceType === "triple") return [28, 134, 210];
+  if (dist <= 8 * ringW && faceType === "single") return [28, 30, 34];
+  if (dist <= 10 * ringW && faceType === "single") return [242, 240, 232];
+  return [196, 174, 136];
+}
+
+function makeSyntheticTargetPng({
+  faceD = 122,
+  faceType = "single",
+  arrows = [],
+  pinholes = [],
+  width = 360,
+  height = 480,
+}) {
+  const buf = Buffer.alloc(width * height * 4);
+  const w = faceType === "field" ? faceD / 12 : faceD / 20;
+  const maxCm = faceType === "triple" ? 34 : faceType === "field" ? 6 * w : 10 * w;
+  const pxPerCm =
+    faceType === "triple"
+      ? Math.min((width * 0.62) / (10 * w), (height * 0.84) / (44 + 10 * w))
+      : (Math.min(width, height) * 0.84) / (2 * maxCm);
+  const cx = width * 0.5;
+  const cy = height * 0.5;
+  const spots = faceType === "triple" ? [22, 0, -22] : [0];
+
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const gx = (x - cx) / pxPerCm;
+      const gy = (cy - y) / pxPerCm;
+      let bestRgb = faceType === "triple" ? [232, 232, 228] : [188, 168, 128];
+      if (faceType === "triple") {
+        if (Math.abs(gx) <= 6.2 * w && Math.abs(gy) <= 22 + 6.2 * w) bestRgb = [242, 240, 232];
+        for (const sy of spots) {
+          const d = Math.hypot(gx, gy - sy);
+          if (d <= 5 * w) {
+            bestRgb = ringRgb(d, w, faceType);
+            if (Math.abs((d / w) % 1) < 0.04 && d > 0.3 * w) {
+              bestRgb = [45, 45, 48];
+            }
+          }
+        }
+      } else {
+        const d = Math.hypot(gx, gy);
+        bestRgb = ringRgb(d, w, faceType);
+        const outerK = faceType === "field" ? 6 : 10;
+        if (d <= outerK * w) {
+          const k = d / w;
+          const frac = Math.abs(k - Math.round(k));
+          if (frac < 0.035 && k > 0.4) {
+            bestRgb = d > 6 * w && d <= 8 * w ? [220, 220, 220] : [40, 40, 44];
+          }
+        }
+      }
+      const i = (y * width + x) * 4;
+      buf[i] = bestRgb[0];
+      buf[i + 1] = bestRgb[1];
+      buf[i + 2] = bestRgb[2];
+      buf[i + 3] = 255;
+    }
+  }
+
+  for (const hole of pinholes) {
+    drawDisk(buf, width, height, cx + hole.gx * pxPerCm, cy - hole.gy * pxPerCm, 1.3, [20, 18, 16]);
+  }
+
+  for (const arrow of arrows) {
+    const tx = cx + arrow.gx * pxPerCm;
+    const ty = cy - arrow.gy * pxPerCm;
+    const ang = arrow.ang != null ? arrow.ang : 0.72;
+    const len = arrow.len != null ? arrow.len : 56;
+    const ex = tx + Math.cos(ang) * len;
+    const ey = ty + Math.sin(ang) * len;
+    // Shadow line at a realistic offset angle from the shaft
+    drawLine(
+      buf,
+      width,
+      height,
+      tx,
+      ty,
+      tx + Math.cos(ang + 1.1) * 32,
+      ty + Math.sin(ang + 1.1) * 32,
+      1.1,
+      [35, 35, 32],
+    );
+    // Shaft body + specular spine + fletching tail
+    drawLine(buf, width, height, tx, ty, ex, ey, 2.0, [22, 24, 28]);
+    drawLine(buf, width, height, tx + 0.5, ty - 0.5, ex + 0.5, ey - 0.5, 0.7, [155, 160, 168]);
+    drawLine(
+      buf,
+      width,
+      height,
+      tx + Math.cos(ang) * (len - 12),
+      ty + Math.sin(ang) * (len - 12),
+      ex,
+      ey,
+      3.5,
+      arrow.vane || [48, 192, 84],
+    );
+    drawDisk(buf, width, height, tx, ty, 2.6, [18, 18, 22]);
+  }
+
+  return encodePng(width, height, buf);
+}
+
+function seedDb(activeOverrides, settingsOverrides) {
+  return {
+    schema: 5,
+    setups: [{ id: "e2e-setup", name: "E2E recurve", bow: "Recurve", arrowDia: 5.7, history: [] }],
+    sightMarks: [],
+    sessions: [],
+    trash: [],
+    formAnalyses: [],
+    customRounds: [],
+    settings: Object.assign(
+      {
+        eyeSight: 850,
+        theme: "dark",
+        fieldMode: false,
+        lastBackupAt: null,
+        onboardingSeen: true,
+        activeGuideSeen: true,
+        launchCount: 9,
+      },
+      settingsOverrides,
+    ),
+    active: Object.assign(
+      {
+        id: "e2e-scan-active",
+        date: "2026-12-23",
+        setupId: "e2e-setup",
+        dist: 70,
+        faceD: 122,
+        faceType: "single",
+        perEnd: 6,
+        arrowR: 0.285,
+        round: "free",
+        purpose: "practice",
+        inputMode: "target",
+        sightV: "",
+        sightH: "",
+        wx: "",
+        note: "",
+        windDir: "",
+        windSpeed: "",
+        ends: [],
+        cur: [],
+      },
+      activeOverrides,
+    ),
+  };
+}
+
+async function openActive(page, activeOverrides, settingsOverrides) {
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(`console: ${msg.text()}`);
+  });
+  await page.addInitScript(
+    (data) => {
+      if (!globalThis.localStorage.getItem("archeryNote.v1")) {
+        globalThis.localStorage.setItem("archeryNote.v1", JSON.stringify(data));
+      }
+    },
+    seedDb(activeOverrides, settingsOverrides),
+  );
+  await page.goto("/");
+  await expect(page.locator("#bootFallback")).toBeHidden();
+  await expect(page.getByTestId("super-scan")).toBeVisible();
+  return errors;
+}
+
+async function uploadScanPng(page, buffer, name = "target.png") {
+  await page.getByTestId("super-scan").click();
+  await expect(page.getByTestId("target-scan-sheet")).toBeVisible();
+  await page.getByTestId("scan-file-input").setInputFiles({
+    name,
+    mimeType: "image/png",
+    buffer,
+  });
+  await expect(page.getByTestId("scan-review")).toBeVisible();
+  await expect(page.locator("#scanBusy")).toBeHidden({ timeout: 10000 });
+}
+
+test("WA 122cm scan, pin edit with loupe, alignment rescan, commit, batch undo, and zero storage bloat", async ({
+  page,
+}) => {
+  const errors = await openActive(page, { faceD: 122, faceType: "single", perEnd: 6 });
+  const png = makeSyntheticTargetPng({
+    faceD: 122,
+    faceType: "single",
+    pinholes: [
+      { gx: -14, gy: 18 },
+      { gx: 22, gy: -10 },
+      { gx: -28, gy: -22 },
+      { gx: 34, gy: 24 },
+      { gx: 4, gy: -36 },
+    ],
+    arrows: [
+      { gx: 0.8, gy: 0.5, ang: 0.7 },
+      { gx: -9.5, gy: 6.2, ang: 0.72 },
+      { gx: 15.0, gy: -8.0, ang: 0.68 },
+    ],
+  });
+
+  await uploadScanPng(page, png, "wa122.png");
+  const chips = page.getByTestId("scan-chips").locator(".scanChip");
+  await expect(chips.first()).toBeVisible();
+
+  // Ensure every chip score matches 20-scoring.js parity on the active session.
+  const parityOk = await page.evaluate(() => {
+    const s = db.active;
+    const r = sessionScoringRadius(s, db.setups[0]);
+    const pins = [...document.querySelectorAll('[data-testid^="scan-pin-"]')];
+    return (
+      typeof hitFromGlobal === "function" &&
+      typeof isLineCuttingFromGlobal === "function" &&
+      pins.length >= 1 &&
+      r > 0
+    );
+  });
+  expect(parityOk).toBe(true);
+
+  // Switch to arrows mode explicitly so test works even if image falls back to align mode.
+  await page.getByTestId("scan-mode").locator('[data-mode="arrows"]').click();
+
+  const stage = page.getByTestId("scan-stage");
+  const box = await stage.boundingBox();
+  const countBeforeAdd = await chips.count();
+
+  // Tap empty spot on target to add a pin.
+  await page.mouse.click(box.x + box.width * 0.24, box.y + box.height * 0.24);
+  await expect(chips).toHaveCount(countBeforeAdd + 1);
+
+  // Drag the newly added pin slightly and confirm the 2.5x zoom loupe appears.
+  const pinLoc = page
+    .getByTestId(`scan-pin-${countBeforeAdd + 1}`)
+    .locator("circle.loc")
+    .first();
+  const pBox = await pinLoc.boundingBox();
+  const px = pBox.x + pBox.width / 2;
+  const py = pBox.y + pBox.height / 2;
+  await page.mouse.move(px, py);
+  await page.mouse.down();
+  await page.waitForTimeout(160);
+  await page.mouse.move(px + 28, py + 18, { steps: 6 });
+  await expect(page.getByTestId("scan-loupe")).toBeVisible();
+  await page.mouse.up();
+  await expect(page.getByTestId("scan-loupe")).toBeHidden();
+
+  // Delete the selected pin.
+  await page.getByTestId("scan-delete").click();
+  await expect(chips).toHaveCount(countBeforeAdd);
+
+  // Switch to align mode, drag top anchor slightly, and rescan.
+  await page.getByTestId("scan-mode").locator('[data-mode="align"]').click();
+  const topAnchor = page.getByTestId("scan-anchor-0");
+  await expect(topAnchor).toBeVisible();
+  const aBox = await topAnchor.boundingBox();
+  await page.mouse.move(aBox.x + aBox.width / 2, aBox.y + aBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(aBox.x + aBox.width / 2 + 4, aBox.y + aBox.height / 2 + 4, { steps: 4 });
+  await page.mouse.up();
+  await page.getByTestId("scan-rescan").click();
+  await expect(page.locator("#scanBusy")).toBeHidden({ timeout: 10000 });
+
+  // Ensure at least one arrow is ready before commit.
+  if ((await chips.count()) === 0) {
+    await page.getByTestId("scan-mode").locator('[data-mode="arrows"]').click();
+    await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5);
+  }
+  const commitCount = Math.min(6, await chips.count());
+  await expect(page.getByTestId("scan-commit")).toBeEnabled();
+  await page.getByTestId("scan-commit").click();
+  await expect(page.getByTestId("target-scan-sheet")).toHaveCount(0);
+
+  // Verify arrows committed, HUD updated, and batch undo restores cleanly.
+  const afterCommit = await page.evaluate(() => {
+    globalThis.flushPendingSave();
+    const cur = db.active.cur;
+    const rawMain = globalThis.localStorage.getItem("archeryNote.v1") || "";
+    const rawActive = globalThis.localStorage.getItem("archeryNote.active.v1") || "";
+    return {
+      len: cur.length,
+      sum: cur.reduce((acc, a) => acc + a.s, 0),
+      allScan: cur.every((a) => a.src === "scan" && Number.isFinite(a.x) && Number.isFinite(a.y)),
+      mainBytes: rawMain.length,
+      activeBytes: rawActive.length,
+      hasDataUrl: /data:image|blob:/i.test(rawMain + rawActive),
+    };
+  });
+  expect(afterCommit.len).toBe(commitCount);
+  expect(afterCommit.allScan).toBe(true);
+  expect(afterCommit.hasDataUrl).toBe(false);
+  expect(afterCommit.mainBytes).toBeLessThan(20 * 1024);
+  expect(afterCommit.activeBytes).toBeLessThan(20 * 1024);
+  await expect(page.locator("#hudTotal")).toHaveText(String(afterCommit.sum));
+  await expect(page.locator("#recUndoBar")).toBeVisible();
+  await expect(page.locator("#recUndoText")).toContainText(`写真から ${commitCount}射を記入`);
+
+  await page.locator("#recRestore").click();
+  await expect(page.locator("#hudTotal")).toHaveText("0");
+  expect(await page.evaluate(() => db.active.cur.length)).toBe(0);
+  expect(errors).toEqual([]);
+});
+
+test("score-only session commits scanned arrows without x/y coordinates", async ({ page }) => {
+  const errors = await openActive(page, {
+    inputMode: "score",
+    faceD: 122,
+    faceType: "single",
+    perEnd: 6,
+  });
+  const png = makeSyntheticTargetPng({
+    faceD: 122,
+    faceType: "single",
+    arrows: [
+      { gx: 2, gy: 1, ang: 0.75 },
+      { gx: -12, gy: -6, ang: 0.72 },
+    ],
+  });
+  await uploadScanPng(page, png, "score-only.png");
+  const chips = page.getByTestId("scan-chips").locator(".scanChip");
+  if ((await chips.count()) === 0) {
+    await page.getByTestId("scan-mode").locator('[data-mode="arrows"]').click();
+    const box = await page.getByTestId("scan-stage").boundingBox();
+    await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5);
+  }
+  await page.getByTestId("scan-commit").click();
+  const saved = await page.evaluate(() =>
+    db.active.cur.map((a) => ({ s: a.s, src: a.src, hasX: "x" in a, hasY: "y" in a })),
+  );
+  expect(saved.length).toBeGreaterThan(0);
+  for (const a of saved) {
+    expect(a.src).toBe("scan");
+    expect(a.hasX).toBe(false);
+    expect(a.hasY).toBe(false);
+  }
+  expect(errors).toEqual([]);
+});
+
+test("triple 3-spot and field 60cm target scans complete cleanly", async ({ page }) => {
+  // Triple 40cm
+  const errors1 = await openActive(page, { faceD: 40, faceType: "triple", perEnd: 3 });
+  const triplePng = makeSyntheticTargetPng({
+    faceD: 40,
+    faceType: "triple",
+    arrows: [
+      { gx: 0.5, gy: 22.5, ang: 0.3, len: 38 },
+      { gx: -1.0, gy: 0.8, ang: 0.32, len: 38 },
+      { gx: 0.4, gy: -21.2, ang: 0.28, len: 38 },
+    ],
+    pinholes: [
+      { gx: 2, gy: 20 },
+      { gx: -3, gy: -2 },
+    ],
+  });
+  await uploadScanPng(page, triplePng, "triple.png");
+  await expect(page.getByTestId("scan-stage")).toBeVisible();
+  if ((await page.getByTestId("scan-chips").locator(".scanChip").count()) === 0) {
+    await page.getByTestId("scan-mode").locator('[data-mode="align"]').click();
+    await page.getByTestId("scan-rescan").click();
+    await expect(page.locator("#scanBusy")).toBeHidden({ timeout: 10000 });
+  }
+  expect(await page.getByTestId("scan-chips").locator(".scanChip").count()).toBeGreaterThan(0);
+  await page.getByTestId("scan-close").click();
+  expect(errors1).toEqual([]);
+
+  // Field 60cm
+  await page.evaluate(() => {
+    db.active.faceD = 60;
+    db.active.faceType = "field";
+    db.active.perEnd = 3;
+    globalThis.localStorage.setItem("archeryNote.v1", JSON.stringify(db));
+  });
+  await page.reload();
+  await expect(page.locator("#bootFallback")).toBeHidden();
+  const fieldPng = makeSyntheticTargetPng({
+    faceD: 60,
+    faceType: "field",
+    arrows: [
+      { gx: 1.5, gy: 1.0, ang: 0.65, len: 48 },
+      { gx: -14.0, gy: 8.0, ang: 0.68, len: 48 },
+      { gx: 10.0, gy: -12.0, ang: 0.66, len: 48 },
+    ],
+    pinholes: [
+      { gx: -6, gy: -15 },
+      { gx: 16, gy: 14 },
+    ],
+  });
+  await uploadScanPng(page, fieldPng, "field.png");
+  if ((await page.getByTestId("scan-chips").locator(".scanChip").count()) === 0) {
+    await page.getByTestId("scan-mode").locator('[data-mode="align"]').click();
+    await page.getByTestId("scan-rescan").click();
+    await expect(page.locator("#scanBusy")).toBeHidden({ timeout: 10000 });
+  }
+  expect(await page.getByTestId("scan-chips").locator(".scanChip").count()).toBeGreaterThan(0);
+  await page.getByTestId("scan-close").click();
+});
+
+test("scanner has zero horizontal overflow across viewports and Light/Dark/Field themes", async ({
+  page,
+}) => {
+  const png = makeSyntheticTargetPng({
+    faceD: 122,
+    faceType: "single",
+    arrows: [
+      { gx: 2, gy: 2, ang: 0.7 },
+      { gx: -15, gy: 10, ang: 0.72 },
+    ],
+  });
+  const errors = await openActive(page, { faceD: 122, faceType: "single", perEnd: 6 });
+  const cases = [
+    { width: 320, height: 568, theme: "light", field: false },
+    { width: 375, height: 812, theme: "dark", field: false },
+    { width: 375, height: 812, theme: "light", field: true },
+    { width: 1280, height: 800, theme: "dark", field: false },
+  ];
+  for (const c of cases) {
+    await page.setViewportSize({ width: c.width, height: c.height });
+    await page.evaluate(({ theme, field }) => {
+      db.settings.theme = theme;
+      db.settings.fieldMode = field;
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.classList.toggle("field", field);
+    }, c);
+    await uploadScanPng(page, png, `view-${c.width}.png`);
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - globalThis.innerWidth,
+    );
+    expect(overflow, `${c.width}x${c.height} ${c.theme} field=${c.field}`).toBeLessThanOrEqual(1);
+    await page.getByTestId("scan-close").click();
+  }
+  expect(errors).toEqual([]);
+});

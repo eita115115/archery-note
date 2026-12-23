@@ -14,6 +14,7 @@ const appScripts = [
   "scripts/20-scoring.js",
   "scripts/30-target-svg.js",
   "scripts/40-analysis-physics.js",
+  "scripts/43-target-scan-core.js",
   "scripts/44-form-analyze.js",
   "scripts/44-form-record.js",
   "scripts/44-form-v3-core.js",
@@ -28,6 +29,7 @@ const appScripts = [
   "scripts/55-super-ui.js",
   "scripts/56-super-analysis-ui.js",
   "scripts/57-super-form-v3-ui.js",
+  "scripts/58-target-scan-ui.js",
   "scripts/60-history-sight-view.js",
   "scripts/70-gear-settings.js",
   "scripts/90-init.js",
@@ -159,7 +161,7 @@ function staticUiChecks() {
   const appScriptTags = [
     ...html.matchAll(/<script\b([^>]*)\bsrc="scripts\/[^"]+"([^>]*)><\/script>/g),
   ];
-  assert(appScriptTags.length === 22, `expected 22 app scripts, found ${appScriptTags.length}`);
+  assert(appScriptTags.length === 24, `expected 24 app scripts, found ${appScriptTags.length}`);
   assert(
     appScriptTags.every((match) => /\bdefer\b/.test(`${match[1]} ${match[2]}`)),
     "App scripts must use defer so first-load downloads can run in parallel while preserving order",

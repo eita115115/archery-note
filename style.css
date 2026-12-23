@@ -1959,7 +1959,7 @@ html.recording main{max-width:480px; padding:0;}
   padding:0 var(--gut); display:flex; align-items:center; gap:8px; background:var(--surface-2);
   font-size:14px; border-bottom:1px solid var(--rule);
 }
-.recUndoBar span{margin-right:auto;}
+.recUndoBar span{margin-right:auto; line-height:1.3;}
 .recUndoBar .txtBtn{text-decoration:underline; text-underline-offset:4px;}
 .recUndoBar #recDismiss{color:var(--sub);}
 .miniCard{flex:1 1 0; min-height:0; overflow-y:auto; overscroll-behavior:contain; container-type:size;}
@@ -2519,3 +2519,134 @@ i.draw{background:var(--rule-strong);} i.hold{background:var(--ink);} i.follow{b
   .noteImpactThumb{width:36px; height:36px;}
 }
 @media (prefers-reduced-motion:reduce){.windDial :is(.needle,.driftDot){transition:none;}}
+
+/* ---- 写真から点数を読み取る ----
+   写真の上の線とピンは、写真の明るさに左右されないよう、暗い線の上に明るい線を重ねる（テーマの色は使わない） */
+.sheet.scanSheet{
+  display:flex; flex-direction:column; width:100%; max-width:560px; height:calc(100dvh - var(--safe-t) - 8px); max-height:none;
+  padding-inline:var(--gut); padding-bottom:0; overflow-x:hidden; overscroll-behavior:contain;
+}
+.scanSheet [hidden]{display:none;}
+.scanSheet > .modalSwipeHandle{flex:none; height:44px; margin:0;}
+.scanHead{flex:none; display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:0 12px; padding-bottom:8px;}
+.scanSheet .scanHead h3{margin:0;}
+.scanHead span{font-size:13px; font-weight:600; color:var(--sub); font-variant-numeric:tabular-nums;}
+.scanSource,.scanReview{flex:1 0 auto; display:flex; flex-direction:column; min-width:0;}
+.scanCam{position:relative; flex:1 1 320px; min-height:240px; overflow:hidden; background:#101316; border-radius:var(--radius-control);}
+.scanCam video{position:absolute; inset:0; width:100%; height:100%; object-fit:cover;}
+.scanCam:not([data-state=live]) video{visibility:hidden;}
+.scanCam[data-state=wait] .scanReticle{opacity:.45;}
+.scanCam[data-state=off]{display:none;}
+.scanReticle{position:absolute; inset:12px 12px 92px; width:calc(100% - 24px); height:calc(100% - 104px); fill:none; stroke:#fff; stroke-width:1.5; pointer-events:none;}
+.scanReticle :is(circle,path){vector-effect:non-scaling-stroke;}
+.scanReticle .halo{stroke:rgba(0,0,0,.6); stroke-width:4;}
+.scanShutter{
+  position:absolute; left:50%; bottom:12px; width:68px; height:68px; margin:0 0 0 -34px; padding:5px; border:3px solid #fff;
+  border-radius:50%; background:rgba(16,19,22,.55); outline:2px solid rgba(0,0,0,.55); cursor:pointer;
+}
+.scanShutter i{display:block; width:100%; height:100%; border-radius:50%; background:#fff;}
+.scanShutter:active i{transform:scale(.88);}
+.scanShutter:focus-visible{outline:3px solid #FFB23E; outline-offset:3px;}
+.scanMsg{flex:none; margin:12px 0; font-size:15px; line-height:1.5; color:var(--ink);}
+.scanPicks{flex:none; display:grid; grid-template-columns:1fr 1fr; gap:8px;}
+.scanPick{position:relative; min-width:0; min-height:52px; padding:4px 8px; overflow:hidden;}
+.scanPick input{position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; font-size:0;}
+.scanPick:focus-within{outline:2px solid var(--accent); outline-offset:2px;}
+.scanPick:has(input:disabled){opacity:.45;}
+.scanBasis{flex:none; margin:12px 0 0;}
+
+.scanStageBox{
+  position:relative; flex:1 1 300px; min-height:260px; display:grid; place-items:center; container-type:size; overflow:hidden;
+  background:#101316; border-radius:var(--radius-control);
+}
+.scanStage{position:relative; width:min(100cqw,calc(100cqh * var(--ar,1))); aspect-ratio:var(--ar,1); touch-action:none; cursor:crosshair; user-select:none; -webkit-user-select:none;}
+.scanStage canvas,.scanStage svg{position:absolute; inset:0; display:block; width:100%; height:100%;}
+.scanStage svg{pointer-events:none; overflow:visible; fill:none; stroke-linecap:butt;}
+.scanSheet[data-view=align] .scanStage{cursor:default;}
+#scanOverlay > .halo{stroke:rgba(0,0,0,.5); stroke-width:3;}
+#scanOverlay > .thin{stroke:rgba(255,255,255,.55); stroke-width:.8;}
+#scanOverlay > .main{stroke:#fff; stroke-width:1.4;}
+#scanOverlay > .key{stroke:#fff; stroke-width:1.4;}
+.scanSheet[data-view=align] #scanOverlay > .key{stroke:#65D8EA; stroke-width:3;}
+.scanSheet[data-view=align] .scanPin{opacity:.6;}
+.scanPin .lead{stroke:#fff; stroke-width:1.5;}
+.scanPin .loc{stroke:#fff; stroke-width:1.8;}
+.scanPin .cross{stroke:#FFB23E; stroke-width:2.2;}
+.scanPin .cut{stroke:#FFB23E; stroke-width:2;}
+.scanPin .back{stroke:#101316; stroke-width:4.5;}
+.scanPin.is-unsure .loc:not(.back){stroke-dasharray:4 3;}
+.scanPin.is-on .loc:not(.back){stroke:#FFB23E; stroke-width:2.4;}
+.scanPin .foot{fill:#fff; stroke:#101316; stroke-width:1;}
+.scanPin .tag{stroke:#fff; stroke-width:1.5;}
+.scanPin text{font:700 13px var(--num); text-anchor:middle; dominant-baseline:central;}
+.scanAnchor{position:absolute; width:48px; height:48px; margin:-24px 0 0 -24px; padding:0; border:0; background:none; color:#fff; cursor:grab; touch-action:none;}
+.scanAnchor i{position:absolute; inset:13px; border:3px solid #65D8EA; border-radius:50%; box-shadow:0 0 0 2px #101316,inset 0 0 0 2px #101316;}
+.scanAnchor b{
+  position:absolute; left:50%; top:50%; min-width:22px; padding:0 4px; border-radius:4px; background:#101316;
+  font:700 13px/20px var(--font); text-align:center; transform:translate(-50%,-50%);
+}
+.scanAnchor[data-anchor="0"] b{margin-top:26px;} .scanAnchor[data-anchor="1"] b{margin-left:-28px;}
+.scanAnchor[data-anchor="2"] b{margin-top:-26px;} .scanAnchor[data-anchor="3"] b{margin-left:28px;}
+.scanAnchor:focus-visible{outline:3px solid #FFB23E; outline-offset:-4px; border-radius:50%;}
+.scanBusy{position:absolute; left:50%; bottom:12px; padding:8px 16px; border-radius:var(--radius-control); background:#101316; color:#fff; font-size:15px; font-weight:600; white-space:nowrap; transform:translateX(-50%);}
+.scanLoupe{position:absolute; left:0; top:0; z-index:2; width:132px; pointer-events:none;}
+.scanLoupe canvas{display:block; width:132px; height:132px; border-radius:50%; border:2px solid #fff; outline:2px solid #101316; background:#101316;}
+.scanLoupe b{display:block; width:max-content; margin:-14px auto 0; position:relative; padding:0 8px; border-radius:4px; background:#101316; color:#fff; font:700 18px/28px var(--num); white-space:nowrap;}
+
+.scanPanel{flex:none; min-width:0; padding:8px 0;}
+.scanWarn{margin-top:8px; padding:8px 12px; border-inline-start:4px solid var(--warn); background:var(--surface-2); color:var(--ink); font-size:14px; line-height:1.45;}
+.scanWarn p{margin:0;} .scanWarn p + p{margin-top:4px;}
+.scanTool{display:flex; align-items:center; gap:8px; min-height:64px; padding:4px 0;}
+.scanTool p{flex:1; min-width:0; margin:0; font-size:13px; line-height:1.4; color:var(--sub);}
+.scanTool p b{color:var(--ink); font-size:14px;}
+.scanTool .btn{flex:none; width:auto; min-height:44px; padding:4px 12px; font-size:14px;}
+.scanTotal{display:flex; align-items:baseline; justify-content:space-between; padding:4px 0; border-top:1px solid var(--rule); font-size:14px; color:var(--sub);}
+.scanTotal b{font:700 22px/1.2 var(--num); color:var(--ink); font-variant-numeric:tabular-nums;}
+/* 1エンドぶんの行を先に空けておく。矢を足すたびに写真の大きさが変わると、続けてタップした位置が狂う */
+.scanChipGrid{min-height:calc(var(--rows,1) * 50px - 4px); align-content:start; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px;}
+.scanChip{display:flex; min-width:0; border:1px solid var(--rule-strong); border-radius:var(--radius-control); background:var(--surface); overflow:hidden;}
+.scanChip button{min-width:0; min-height:44px; margin:0; padding:0; border:0; background:none; color:var(--ink); cursor:pointer;}
+.scanChip button:focus-visible{outline-offset:-3px;}
+.scanChip .pick{flex:1; display:flex; flex-wrap:wrap; align-items:center; justify-content:center; align-content:center; gap:0 4px;}
+.scanChip i{font:600 13px/1 var(--num); color:var(--sub);}
+.scanChip .pick b{min-width:28px; padding:0 4px; border-radius:4px; box-shadow:inset 0 0 0 1px var(--rule-strong); font:700 17px/24px var(--num); text-align:center;}
+.scanChip small{flex:0 0 100%; font-size:13px; line-height:1.2; font-weight:600; white-space:nowrap; text-align:center;}
+.scanChip .del{flex:0 0 44px; border-inline-start:1px solid var(--rule); font-size:20px; line-height:1; color:var(--sub);}
+.scanChip.is-on{border-color:var(--signal); box-shadow:inset 0 0 0 1px var(--signal); background:var(--surface-2);}
+.scanChip.is-out{border-style:dashed;} .scanChip.is-out .pick b{opacity:.45;}
+.scanFoot{
+  position:sticky; bottom:0; z-index:3; flex:none; display:flex; gap:8px; margin:auto calc(var(--gut) * -1) 0;
+  padding:8px var(--gut) calc(8px + var(--safe-b)); background:var(--surface); border-top:1px solid var(--rule);
+}
+.scanFoot .btn{flex:none; width:auto; min-width:0; min-height:48px; padding:4px 12px; font-size:15px; white-space:nowrap;}
+.scanFoot #scanCommit{flex:1; font-variant-numeric:tabular-nums;}
+.scanSheet[data-stage=source] .scanFoot .btn{flex:1;}
+@media (max-width:389px){
+  .scanFoot{gap:4px;}
+  .scanFoot .btn{padding:4px 8px; font-size:14px;}
+  .scanTool .btn{padding:4px 8px;}
+  #sxScan{flex:0 0 44px;} #sxScan span{display:none;}
+}
+@media (max-height:700px) and (max-width:899px){
+  .scanCam{flex-basis:200px; min-height:200px;}
+  .scanStageBox{flex-basis:200px; min-height:200px;}
+  .scanTool{min-height:52px;}
+  .scanMsg{margin:8px 0;}
+}
+@media (min-width:900px){
+  .scanOvl{align-items:center;}
+  .sheet.scanSheet{max-width:640px; height:min(860px,calc(100dvh - 32px)); border:1px solid var(--rule); border-radius:var(--radius-card);}
+  .sheet.scanSheet[data-stage=review]{max-width:1120px;}
+  .scanReview{flex:1 1 0; min-height:360px; display:grid; grid-template-columns:minmax(0,1fr) 340px; grid-template-rows:minmax(0,1fr); gap:0 24px;}
+  .scanStageBox{height:100%;}
+  .scanPanel{padding:0 4px 8px; overflow-y:auto;}
+  .scanSheet[data-stage=review] .scanFoot .btn{padding-inline:24px;}
+  .scanSheet[data-stage=review] .scanFoot #scanCommit{flex:0 1 340px; margin-inline-start:auto;}
+}
+html.field #scanOverlay > .halo{stroke:#000; stroke-width:4;}
+html.field #scanOverlay > :is(.main,.key){stroke-width:2;}
+html.field .scanSheet[data-view=align] #scanOverlay > .key{stroke-width:4;}
+html.field .scanPin .loc{stroke-width:2.6;} html.field .scanPin .back{stroke:#000; stroke-width:6;}
+html.field .scanWarn{border:2px solid var(--ink); border-inline-start-width:6px;}
+html.field .scanChip{border-width:2px;} html.field .scanChip.is-on{box-shadow:inset 0 0 0 2px var(--ink);}
+html.field .scanFoot{border-top:2px solid var(--ink);}

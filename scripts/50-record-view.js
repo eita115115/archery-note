@@ -9,6 +9,7 @@ let ui = {
   recPausedId: null /* 「中断」で離れた記録の id。再読み込みで消え、記録画面へ戻る */,
   recMsg: "",
   deletedArrow: null, // この画面で直前に外した矢。記録やエンドが入れ替わったら無効
+  scannedBatch: null, // 写真から直前にまとめて入れた矢。1射でも増減したら無効
 
   sightSel: { setupId: null, dist: 70 },
   gearSel: null /* 弓具 > セッティング で表示しているセッティングの id（null は記録に使っているもの） */,
@@ -2479,9 +2480,10 @@ function renderActive(m) {
     ui.editEnd = -1;
     render();
   };
-  $("#recRestore").onclick = restoreDeletedArrow;
+  $("#recRestore").onclick = () => (pendingDeletedArrow(db.active) ? restoreDeletedArrow() : undoScannedBatch());
   $("#recDismiss").onclick = () => {
     ui.deletedArrow = null;
+    ui.scannedBatch = null;
     $("#recUndoBar").hidden = true;
   };
   $("#bMenu").onclick = () => openActiveMenu();
@@ -2502,6 +2504,7 @@ function confirmActiveEnd() {
   const s = db.active;
   if (!s || !s.cur.length) return;
   ui.deletedArrow = null;
+  ui.scannedBatch = null;
   if (s.editIndex != null) {
     s.ends.splice(Math.min(s.editIndex, s.ends.length), 0, s.cur);
     s.editIndex = null;
@@ -2523,6 +2526,7 @@ function removeActiveArrow(s, end, index) {
     ui.editEnd = -1;
   }
   ui.deletedArrow = { s, arr, end, index, arrow, removedEnd, n: sessionArrows(s).length };
+  ui.scannedBatch = null;
   ui.selArrow = -1;
 }
 function pendingDeletedArrow(s) {
@@ -2544,6 +2548,67 @@ function restoreDeletedArrow() {
   save();
   refreshActive();
   announceArrow(d.index + 1, d.arrow);
+}
+/* 写真から読み取った矢（58-target-scan-ui.js）を、いま開いているエンドの残りの射数までまとめて入れる。
+   点数は画面で見せた値を信用せず、位置（的の中心からの cm）からここで決め直す。
+   total は入れた矢の合計点。残りに入らない矢と位置の読めない矢は skipped に数える */
+function applyScannedArrows(arrows) {
+  const list = Array.isArray(arrows) ? arrows : [];
+  const s = db.active;
+  if (!s || !list.length) return { added: 0, skipped: list.length, total: 0 };
+  const arr = activeEditArr(s);
+  const end = activeEditEnd(s);
+  const st = activeStatus(s);
+  /* 規定の射数を終えた記録は枠の数が 1エンドぶんに戻るので、足せるかどうかも確かめる */
+  const remaining = activeCanAppend(s, st) ? Math.max(0, activeEndCapacity(s, st.plan, end) - arr.length) : 0;
+  const scoreMode = sessionInputMode(s) === "score";
+  const arrowR = activeArrowR(s);
+  /* 的の外の矢（M）は、的をタップしたときと同じ範囲に収める。写真の端の座標をそのまま残すと、
+     図に描けず、グルーピングの計算も引っぱられる。収めても点数は M のまま変わらない */
+  const triple = s.faceType === "triple";
+  const maxX = triple ? 14 : (s.faceD / 2) * 1.18;
+  const maxY = triple ? 36 : maxX;
+  const recs = list
+    .filter((a) => a && Number.isFinite(a.gx) && Number.isFinite(a.gy))
+    .slice(0, remaining)
+    .map((a) => {
+      const hit = hitFromGlobal(clamp(a.gx, -maxX, maxX), clamp(a.gy, -maxY, maxY), s.faceD, s.faceType, arrowR);
+      if (scoreMode) return { s: hit.s, X: !!hit.X, src: "scan" };
+      return { x: hit.x, y: hit.y, ...(hit.spot != null ? { spot: hit.spot } : {}), s: hit.s, X: !!hit.X, src: "scan" };
+    });
+  const count = recs.length;
+  if (!count) return { added: 0, skipped: list.length, total: 0 };
+  const startIndex = arr.length;
+  const sum = sumScores(recs);
+  arr.push(...recs);
+  ui.deletedArrow = null;
+  ui.scannedBatch = { s, arr, end, startIndex, count, sum, n: sessionArrows(s).length };
+  ui.selArrow = -1;
+  typeof saveActiveFast === "function" ? saveArrowChange("scan-batch") : scheduleSave("scan-batch");
+  nativePulse("success");
+  refreshActive();
+  const live = $("#arrowAnnounce");
+  if (live) live.textContent = `写真から ${count}射を記入しました。計 ${sum}点`;
+  return { added: count, skipped: list.length - count, total: sum };
+}
+function pendingScannedBatch(s) {
+  const b = ui.scannedBatch;
+  if (!b || s !== b.s || sessionArrows(s).length !== b.n) return null;
+  return b.arr === (b.end < 0 ? s.cur : s.ends[b.end]) ? b : null;
+}
+/* まとめて入れた矢を 1回で外す。矢が増減していたら、ほかの矢を巻き込まないよう何もしない */
+function undoScannedBatch() {
+  const s = db.active;
+  const b = pendingScannedBatch(s);
+  if (!b || b.arr.length !== b.startIndex + b.count) return;
+  ui.scannedBatch = null;
+  b.arr.splice(b.startIndex, b.count);
+  ui.selArrow = -1;
+  nativePulse("light");
+  save();
+  refreshActive();
+  const live = $("#arrowAnnounce");
+  if (live) live.textContent = `写真から入れた ${b.count}射を元に戻しました`;
 }
 function undoActiveArrow() {
   const s = db.active;
@@ -2981,8 +3046,12 @@ function refreshActive() {
   screen.classList.toggle("is-editing", sel >= 0);
   const deleted = pendingDeletedArrow(s);
   if (!deleted) ui.deletedArrow = null;
-  $("#recUndoBar").hidden = !deleted || sel >= 0;
+  const scanned = deleted ? null : pendingScannedBatch(s);
+  if (!scanned) ui.scannedBatch = null;
+  $("#recUndoBar").hidden = !(deleted || scanned) || sel >= 0;
   if (deleted) $("#recUndoText").textContent = `${deleted.index + 1}射目（${scoreLabel(deleted.arrow)}）を削除`;
+  else if (scanned) $("#recUndoText").textContent = `写真から ${scanned.count}射を記入（計 ${scanned.sum}点）`;
+  $("#recDismiss").setAttribute("aria-label", scanned ? "記入のお知らせを閉じる" : "削除のお知らせを閉じる");
   /* 状態行: 第Nエンド・何射目・合計 */
   $("#recEndN").textContent = st.allDone
     ? "全エンド確定"
@@ -3616,6 +3685,7 @@ async function advanceRoundStage() {
    最初のタップがその矢を動かしていた（拡大も残り、矢の一部が画面の外になる） */
 function resetActiveSelection() {
   ui.deletedArrow = null;
+  ui.scannedBatch = null;
   ui.selArrow = -1;
   ui.editEnd = -1;
   ui.zoomFor = null;

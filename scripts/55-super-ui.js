@@ -60,6 +60,8 @@ const SuperRangeUI = (() => {
         <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="10" ry="7" stroke-dasharray="4 2" transform="rotate(-32 12 12)"/><circle cx="12" cy="12" r="2"/></svg>広がり</button>` : ""}
       <button type="button" class="sxTool" id="sxField" data-testid="super-field" aria-label="屋外で見やすい表示" aria-pressed="${db.settings.fieldMode === true}">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 1v4m0 14v4M1 12h4m14 0h4M4 4l3 3m10 10 3 3M4 20l3-3M17 7l3-3"/></svg>屋外</button>
+      <button type="button" class="sxTool" id="sxScan" data-testid="super-scan" aria-haspopup="dialog" aria-label="写真から点数を読み取る">
+        <svg viewBox="0 0 24 24" stroke-linecap="butt" aria-hidden="true"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><circle cx="12" cy="12" r="4.5"/><path d="M12 5.5v4M12 14.5v4M5.5 12h4M14.5 12h4"/></svg><span>写真</span></button>
       <div class="sxHud" id="sxHud" data-testid="super-hud" hidden></div>`;
     $("#recDeskPanel").before(strip);
     if (target) {
@@ -93,6 +95,9 @@ const SuperRangeUI = (() => {
       scheduleSave("field-mode");
     };
     $("#sxWind").onclick = () => openWindSheet(s);
+    $("#sxScan").onclick = () => {
+      if (typeof TargetScanUI !== "undefined") TargetScanUI.open();
+    };
   }
   function drawGhost(s) {
     const layer = $("#sxGhostLayer");
