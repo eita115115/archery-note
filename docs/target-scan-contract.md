@@ -137,3 +137,83 @@ Top-level functions:
   - Stores `ui.scannedBatch = { s, arr, end: activeEditEnd(s), startIndex, count, sum, n: sessionArrows(s).length }` (clearing `ui.deletedArrow`) so `#recUndoBar` shows `"写真から ${count}射を記入（計 ${sum}点）"` and clicking `#recRestore` (`元に戻す`) removes all `count` arrows in one tap. `#recDismiss` clears both `ui.deletedArrow` and `ui.scannedBatch`.
   - Persists via `typeof saveActiveFast === "function" ? saveArrowChange("scan-batch") : scheduleSave("scan-batch")`, calls `nativePulse("success")`, `refreshActive()`, and announces count + total via `#arrowAnnounce`.
   - Returns `{ added, skipped, total }`.
+
+## 6. Multi-View Parallax Moving Scan
+
+Extends the single-photo contract (Sections 1–5 remain fully backward-compatible) with **moving sweep capture (`動かしてスキャン`)**, **multi-photo fusion**, and **short video import**. All sacred invariants in Section 1 apply unchanged (`scripts/20-scoring.js` untouched, 100% offline/CSP-compliant, zero photo/video persistence in `localStorage`, zero `check-voice.js` violations, LF endings).
+
+### 6.1 Strict File Ownership (`isolation: "shared"`)
+
+Delegates MUST NOT run `git add`, `git commit`, `git push`, `git checkout`, `git reset`, or `git stash`.
+
+- **Track A (`gpt-6.3-astra`):**
+  - `scripts/43-target-scan-core.js` (extend existing frozen `TargetScan`)
+  - `scripts/43-target-scan-worker.js` (new dedicated offline Worker)
+  - `tools/check-target-scan.js` (expand with 3D multi-view parallax/occlusion + Worker protocol tests)
+- **Track B (`claude-opus-5-6`):**
+  - `scripts/58-target-scan-ui.js`
+  - `style.css` and rebuilt `style.min.css` (via `npm.cmd run build:web-assets`)
+- **Parent Integration (after both delegates finish):**
+  - `sw.js` (`ASSETS` array — NOT `APP_SCRIPTS`, keeping the 24-script `index.html` manifest aligned)
+  - `tools/build-native-web.js` (`files` array)
+  - `tools/check-distribution.js` (static asset parity list)
+  - `tools/check-globals.js` (only if `check:globals` reports any new browser global)
+  - `tests/e2e/target-scan.spec.js`
+
+### 6.2 Additional Frozen Exports on `TargetScan` (`scripts/43-target-scan-core.js`)
+
+Preserve all 8 existing exports (`defaultAnchorTargets`, `calibrateFromAnchors`, `projectTargetToImage`, `projectImageToTarget`, `projectRingPoints`, `reprojectPoint`, `analyzeImage`, `rescanWithCalibration`) and add:
+
+1. **`measureSharpness(imageData)`** → `{ score, blurry }`
+   - Fast (`< 3 ms`) downscaled Laplacian/gradient sharpness metric to reject motion-blurred sweep frames before full analysis.
+2. **`createMultiViewSession(opts)`**
+   - `opts = { faceD, faceType, arrowR, expectedArrows?, maxArrows?, maxFrames?: 18, minSweepDeg?: 14 }`.
+   - Pure stateful session holding NO raw pixel buffers between frames (only lightweight geometric summaries: calibration, target-plane shaft rays, per-frame detections, sharpness, and viewpoint descriptor).
+   - **`addFrame(imageData, meta = {})`**:
+     1. Calls `measureSharpness(imageData)`; rejects severely blurred frames with `{ accepted: false, reason: "blurry", ... }`.
+     2. Runs single-frame calibration + shaft-line detection, extracting canonical target-plane shaft rays `{ gx, gy, ux, uy, lengthCm, widthCm, confidence }` and viewpoint descriptors (`obliqueDeg`, dominant shaft azimuth `azimuthRad`, homography tilt vector).
+     3. Rejects frames where `!res.ok` or `calibration.confidence < 0.35` with `{ accepted: false, reason: "no_target", ... }`.
+     4. Tracks `bestFrameIndex` (maximizing sharpness × calibration confidence × low oblique distortion) and viewpoint coverage:
+        - `sweepDeg`: angular coverage across accepted viewpoints (shaft azimuth span + perspective tilt span).
+        - `ratio`: `0..1` normalized readiness (`1.0` when `accepted >= 5 && sweepDeg >= minSweepDeg`, or `accepted >= 2 && sweepDeg >= 8` for multi-photo).
+        - `ready`: boolean (`accepted >= 2 && (sweepDeg >= 10 || accepted >= 4)`).
+     5. Returns `{ accepted, reason, frameIndex, isBest, sharpness, calibration, frameArrows, fusedArrows, progress: { framesTotal, framesAccepted, framesBlurry, sweepDeg, ratio, ready, bestFrameIndex, occludedRecovered } }`.
+   - **`snapshot()`** → runs lightweight multi-view fusion over accepted frames so far and returns `{ ok, calibration, arrows, warnings, multiView }`.
+   - **`finalize()`** → runs full **Multi-View Parallax Fusion & Occlusion Recovery**:
+     1. **Fixed Target-Plane Clustering:** Groups per-frame tips `(gx, gy)` across accepted frames within `matchR = max(2.2 * arrowR, 1.3 cm)`. Moving foreground vanes and mid-shaft artifacts slide across `(gx, gy)` and fail to form stationary clusters.
+     2. **3D Shaft-Ray Pivot Triangulation:** For clusters observed across `>= 2` viewpoints with shaft-ray azimuth spread `>= 6°`, computes weighted Huber/IRLS ray intersection `(gx_pivot, gy_pivot)` in target cm. Converging rotating 3D shafts receive `parallaxConfirmed: true` and sub-millimeter tip refinement; non-rotating flat shadows / stationary marks are suppressed when camera sweep `>= 10°`.
+     3. **Occlusion-Corridor Un-Occlusion Recovery:** Models each accepted frame's shaft/vane corridors in target-plane `(gx, gy)` space. When an arrow tip `(gx, gy)` is absent in frame `t` because another arrow's shaft/vane corridor passes over `(gx, gy)` in frame `t`, that frame counts as occluded rather than a negative miss, recovering arrows visible only from one side of the sweep with `unoccluded: true`.
+     4. **Reference Projection & Exact Scoring:** Projects every fused `(gx, gy)` onto `bestFrame`'s `calibration` via `projectTargetToImage`, scores exclusively via `hitFromGlobal` and `isLineCuttingFromGlobal` (`scripts/20-scoring.js`), applies NMS (`max(1.6 * arrowR, 0.7 cm)`), and returns:
+        `{ ok, calibration, arrows: [{ id, imgX, imgY, gx, gy, x, y, spot, s, X, lineCut, confidence, views, angleSpanDeg, parallaxConfirmed, unoccluded }], warnings, stats, multiView: { framesTotal, framesAccepted, framesBlurry, sweepDeg, bestFrameIndex, occludedRecovered } }`.
+   - **`reset()`** → clears all accumulated frame summaries.
+3. **`fuseMultiViewFrames(frames, opts)`**
+   - Convenience wrapper creating a session, calling `addFrame` on each `imageData`, and returning `finalize()`.
+
+### 6.3 Dedicated Offline Web Worker (`scripts/43-target-scan-worker.js`)
+
+- Separate non-DOM Worker script (`"use strict";`, LF endings, zero Japanese strings, NOT loaded via `<script defer>` in `index.html`).
+- Loads `importScripts("./20-scoring.js", "./43-target-scan-core.js")`.
+- Message protocol:
+  - `{ id, cmd: "init", opts }` → creates `TargetScan.createMultiViewSession(opts)` → replies `{ id, ok: true }`.
+  - `{ id, cmd: "frame", width, height, buffer, meta }` (Transferable `ArrayBuffer`) → wraps `new Uint8Array(buffer)`, calls `session.addFrame(...)`, replies `{ id, ok: true, result }` (never echoes raw pixels back).
+  - `{ id, cmd: "finalize" }` → calls `session.finalize()` → replies `{ id, ok: true, result }`.
+  - `{ id, cmd: "reset" }` → calls `session.reset()` → replies `{ id, ok: true }`.
+  - `{ id, cmd: "analyze", width, height, buffer, opts }` → calls `TargetScan.analyzeImage(...)` → replies `{ id, ok: true, result }`.
+- Errors caught cleanly and returned as `{ id, ok: false, error: String(err) }`.
+
+### 6.4 UI Contract Extensions (`scripts/58-target-scan-ui.js` & `style.css`)
+
+Preserve ALL existing single-photo, review, commit, and undo behavior and ALL existing `data-testid`s (`target-scan-sheet`, `scan-source`, `scan-shutter`, `scan-camera-input`, `scan-file-input`, `scan-review`, `scan-stage`, `scan-mode`, `scan-loupe`, `scan-warning`, `scan-chips`, `scan-rescan`, `scan-delete`, `scan-anchor-0..3`, `scan-pin-1..N`, `scan-retake`, `scan-close`, `scan-commit`). Add:
+
+- **Capture mode switcher (`data-testid="scan-capture-mode"`):**
+  - `動かしてスキャン` (`data-capture="sweep"`, default when live camera is active) vs `1枚で撮る` (`data-capture="still"`).
+- **Live Sweep HUD (on `#scanCam` when `capture === "sweep"`):**
+  - Live overlay SVG (`data-testid="scan-live-overlay"`) rendering homography-locked rings and live accumulated pins over `<video>`.
+  - Calm parallax sweep meter (`data-testid="scan-sweep-meter"`): progress bar/arc (`sweepDeg` / `ratio`), live accepted frame & confirmed pin count, calm voice-compliant guidance (`的を写したまま、ゆっくり左右に動かしてください` / `少しゆっくり動かしてください` when blurry / `十分な角度がそろいました`).
+  - Sweep action button (`data-testid="scan-sweep-btn"`): starts sampling camera at `~4–5 fps` via `scripts/43-target-scan-worker.js` (automatic main-thread fallback if `window.Worker` is unavailable or fails, keeping ONLY the single best-sharpness full-res frame canvas in memory), auto-finalizes when ready+stable or max ~6s / 18 frames, and can be tapped again to finish immediately once `>= 2` frames are accepted.
+- **Multi-Photo & Short Video File Inputs (always reachable in `scan-source`, even without camera permission):**
+  - `scan-file-input`: add `multiple` (`<input type="file" accept="image/*" multiple data-testid="scan-file-input">`). 1 file uses the existing single-photo path; `2–8` files run automatic multi-view parallax fusion using the sharpest accepted photo as the review backdrop.
+  - `動画から読み取る` (`<input type="file" accept="video/*" data-testid="scan-video-input">`): decodes `8–12` evenly spaced frames offline via hidden `<video muted playsinline>` + `<canvas>`, runs multi-view parallax fusion, and revokes the object URL / clears video immediately.
+- **Review Multi-View Summary (`data-testid="scan-multiview-note"`):**
+  - Displayed calmly on the review panel when multi-view fusion ran (e.g., `6視点から統合` or `6視点から統合・隠れていた 1本を補完`), strictly `tools/check-voice.js` compliant.
+- **Strict Resource Cleanup:** terminate Worker, stop `MediaStream` tracks, cancel sweep timer/RAF, revoke all photo/video object URLs, zero out all canvases, and drop buffers on close, commit, and retake.
