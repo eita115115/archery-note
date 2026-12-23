@@ -248,7 +248,7 @@ const SuperAnalysisUI = (() => {
     });
   }
   function deltaBars(items, mean, w, name) {
-    const hasR = items.some((x) => x.r != null), h = hasR ? 178 : 128, mid = 54, amp = 30, step = w / items.length;
+    const hasR = items.some((x) => x.r != null), h = hasR ? 160 : 128, mid = 54, amp = 30, step = w / items.length;
     const top = Math.max(0.1, ...items.map((x) => Math.abs(x.v - mean)));
     const every = step < 31 ? 2 : 1;
     const maxR = Math.max(1e-6, ...items.map((x) => x.r || 0));
@@ -258,13 +258,14 @@ const SuperAnalysisUI = (() => {
       const cx = step * (i + 0.5), d = ((x.v - mean) / top) * amp, bw = Math.min(26, step * 0.62);
       g += `<rect class="${i === low ? "low" : ""}" x="${f1(cx - bw / 2)}" y="${f1(d > 0 ? mid - d : mid)}" width="${f1(bw)}" height="${f1(Math.max(1.5, Math.abs(d)))}"/>`;
       if (i % every === 0 || i === low) {
-        if (!(every > 1 && i !== low && Math.abs(i - low) === 1)) g += `<text class="v" x="${f1(cx)}" y="${f1(d > 0 ? mid - d - 5 : mid - d + 15)}">${x.v.toFixed(1)}</text>`;
+        const labelX = Math.max(19, Math.min(w - 19, cx));
+        if (!(every > 1 && i !== low && Math.abs(i - low) === 1)) g += `<text class="v" x="${f1(labelX)}" y="${f1(d > 0 ? mid - d - 5 : mid - d + 15)}">${x.v.toFixed(1)}</text>`;
       }
       if (i % every === 0) g += `<text x="${f1(cx)}" y="119">${x.label}</text>`;
       if (hasR && x.r != null) g += `<circle cx="${f1(cx)}" cy="148" r="${f1(1.5 + (x.r / maxR) * Math.min(9, step * 0.4))}"/>`;
     });
-    if (hasR) g += `<text class="cap" x="0" y="174">円の大きさ = グルーピングの大きさ（最大 ${maxR.toFixed(1)}cm）</text>`;
-    return `<svg class="sxBars" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${name}。${items.map((x) => `${x.label}: ${x.v.toFixed(2)}点`).join("、")}">${g}</svg>`;
+    const caption = hasR ? `<p class="basis">円はグルーピングの大きさ<span>（最大 ${maxR.toFixed(1)}cm）</span></p>` : "";
+    return `<svg class="sxBars" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${name}。${items.map((x) => `${x.label}: ${x.v.toFixed(2)}点`).join("、")}">${g}</svg>${caption}`;
   }
 
   /* ---------- 風: 記録の読み取り ---------- */
