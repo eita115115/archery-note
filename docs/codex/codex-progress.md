@@ -3716,3 +3716,15 @@ PR #154 の追加修正。幅の広い画面で「写真」を 2 度押すと、
 [PR #154](https://github.com/eita115115/archery-note/pull/154) の最終版 eddbf47 は Node 22 の `check:all`、`lint`、`format:check` 成功。Chrome でソース版 `543 passed (3.9m)`、配布版 `543 passed (3.8m)`。配布版の WebKit で動画とライブ映像を除く写真関連 14 件も成功した。[PR の検証](https://github.com/eita115115/archery-note/actions/runs/51281490347) 通過後に main にマージ（5bd332e）。[公開ジョブ](https://github.com/eita115115/archery-note/actions/runs/51285331357) の validate と deploy が成功し、GitHub Pages の v137 と配布ファイル 29 件が一致した。
 
 公開 URL で写真ボタンの検査は Chromium と WebKit で計 `18 passed (13.2s)`。v136 を開いた状態で 1 射を入力し、公開後に「中断」して再読み込みすると、v137 でも入力中の 1 射とデモ練習 3 件は変わらず、オンラインとオフラインの両方で読み取り画面が開いた。別のテスト記録で合成動画の 8 視点から 10 点と 9 点をオフラインで記入し、再読み込み後も一致した。実機カメラは未確認。
+
+## 2026-12-23 AN-110 保存した動画の選択
+
+v137 の記録で、画面が非表示の間に動画を選び、復帰時にカメラを拒否させると、「動画を開いています。」のまま選択画面に残った。動画を選んだ直後に非表示になる順序では読み取りが取り消された。射型では、画面に接続されていないファイル欄に `input` だけを届けると読み取り画面に移らなかった。自動再生を拒否させると、開ける動画でも形式のエラーになった。報告端末での通知の順序は不明。
+
+`scripts/10-storage-native.js` に動画選択の共通処理を追加。選択時の通知と、画面に戻ったときのファイル一覧から 1 回だけ受け取る。`scripts/58-target-scan-ui.js` では、動画を選ぶとカメラを止めて進み具合を表示。裏では計算を止め、戻ったら開いている画面の中だけに残した動画から読み直す。`scripts/47-form-v2-view.js` は一覧を描き直してもファイル欄が残るようにした。再生が始まってから体の点を読み取り、自動再生が止められた場合には同じ動画で開始ボタンを出す。読み取り途中の中断は従来どおり、読み取った分を残す。採点と姿勢推定の計算、保存形式、Service Worker の切り替え方は変更していない。
+
+`tests/e2e/target-scan.spec.js` と `tests/e2e/form-v2.spec.js` の最初の 7 件は修正前に失敗。修正後は追加した 3 件と既存の動画の採点を含め各 2 回、Chromium で `22 passed (11.0s)`。初回の射型関連テストは `2 failed, 5 passed`。録画直後の動画で Chrome が `DEMUXER_ERROR_COULD_NOT_OPEN` を返す例を確認。同じ 7 件を順に実行して `7 passed (16.1s)`。新しい検査には録画済みの合成動画を使った。[375px の比較](../screenshots/video-import-v138/) は両画面とも合成の的を使用。射型の画面は動画を開いて再生できるかの検査で、人物や実射の映像は含まない。
+
+Chrome で MP4、回転情報付き MOV、HEVC の MOV を確認。7.1 秒の縦 4K MP4 は記録で 12 視点、射型で動画の終わりから解析へ進んだ。長さの情報がない WebM は記録で 8 視点。配布版の射型で実際の姿勢推定モデルを読み込み、オフラインでも MOV から解析へ進めた。射手が写っていないので結果は 0 射。Windows 版 WebKit の選択・閉じる操作・形式エラー・写真関連は `13 passed (19.2s)`。この WebKit は試した動画を再生できず、実機の Safari は未確認。
+
+修正 ef9b4f2。Node 22.22.2 で `check:all`、`lint`、`format:check` が成功。`check-globals OK (24 files, 2970 unresolved refs all accounted for)`、`UI smoke checks OK (chrome.exe)`、`Version alignment checks OK`。Windows の Chrome で Web Share を無効にした E2E はソース版 `553 passed (4.0m)`、配布版 `553 passed (3.9m)`。v137 のデモ練習 3 件と記録中の 1 射は、更新してオフラインで再度開いた後も一致。取得に失敗した読み取り用ファイルをキャッシュから補った場合も、元の 1 射に動画から 2 射を加えられた。次は CI、マージ、Pages での確認。

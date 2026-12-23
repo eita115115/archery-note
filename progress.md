@@ -4,6 +4,10 @@
 
 ## 現在地
 
+- AN-110（2026-12-23）v138 の公開準備。記録中の「写真」→「動画から読み取る」と、分析の「射型」→「保存した動画を読み取る」で、動画を選んでも読み取りが始まらない問題を修正。
+  - scripts/10-storage-native.js の共通処理で動画を一度だけ受け取る。scripts/58-target-scan-ui.js でカメラの再起動と動画の読み取りの競合を解消。scripts/47-form-v2-view.js で選択欄を画面に残し、自動再生できないときは同じ動画で開始できる。style.css と style.min.css、両画面の E2E 10件、docs/screenshots/video-import-v138/ の375px比較を追加・更新。採点、保存形式、更新の仕組みは変更していない。
+  - 修正 ef9b4f2 は check:all、lint、format:check、Chrome のソース版・配布版 E2E 各553件が成功。v137 からの更新後に記録中の1射とデモ練習3件を確認。次は PR の CI、マージ、Pages での確認。報告端末の動画と実機での動作は未確認。
+
 - AN-109（2026-12-23）v137 公開済み。記録中の「屋外」の右の「写真」を押しても開かない問題に対応した。
   - scripts/55-super-ui.js で起動時に取得できなかった読み取り用ファイルを再取得。通信が戻るまで記録に戻れる。style.css と style.min.css で狭い画面にも「写真」を表示し、高さの足りない横画面で下の操作欄が重ならないようにした。採点と保存の処理は変更していない。
   - scripts/58-target-scan-ui.js で写真ボタンの2度押しによる意図しない終了を修正。「やめる」、つまみ、Esc で閉じられる。tests/e2e/target-scan.spec.js に加えた9件は WebKit と Chromium の両方で成功した。375px 幅、横画面、ダブルクリックの比較は docs/screenshots/record-photo-v137/ に保存。報告端末での再現条件は未確認。

@@ -1293,5 +1293,15 @@
     "owner": "codex",
     "acceptance": "記録を再開した後と高さが小さい画面でもタップで写真の読み取りを開ける。起動時に読み取り用ファイルの取得に失敗しても再試行でき、入力済みの矢が残る。CI 通過後に main にマージし GitHub Pages の v137 を確認する。",
     "evidence": "2026-12-23 PR #154（eddbf47）の CI 通過後に main にマージ（5bd332e）。https://github.com/eita115115/archery-note/actions/runs/51285331357 の validate と deploy が成功。check:all、lint、format:check、Chrome のソース版と配布版各543件が成功。Pages の v137 と配布ファイル29件の一致を確認。公開 URL で写真ボタンの検査が Chromium と WebKit 各9件成功。v136 で中断し、再読み込み後の v137 で入力した1射とデモ練習3件を維持。オフラインでの写真画面と合成動画の採点も確認。"
+  },
+  {
+    "id": "AN-110",
+    "task": "記録中の的の動画と分析の射型で、保存した動画を選ぶと読み取りが始まらず選択画面に戻る不具合を修正し、v138 を公開する",
+    "status": "in-progress",
+    "passes": false,
+    "dependencies": ["AN-109"],
+    "owner": "codex",
+    "acceptance": "動画を選んでアプリに戻ると、記録では読み取りから矢の確認へ、射型では読み取りから解析へ進める。自動再生の制限や選び直しにも対応し、既存の記録を保つ。CI 通過後に main にマージし GitHub Pages の v138 を確認する。",
+    "evidence": "ef9b4f2。Chromium の動画選択10件と既存の採点1件を各2回実行し、22 passed。Node 22 の check:all、lint、format:check、Chrome のソース版・配布版 E2E 各553件が成功。公開確認はこれから。"
   }
 ]
