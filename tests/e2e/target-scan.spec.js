@@ -162,18 +162,20 @@ function makeSyntheticTargetPng({
     const len = arrow.len != null ? arrow.len : 56;
     const ex = tx + Math.cos(ang) * len;
     const ey = ty + Math.sin(ang) * len;
-    // Shadow line at a realistic offset angle from the shaft
-    drawLine(
-      buf,
-      width,
-      height,
-      tx,
-      ty,
-      tx + Math.cos(ang + 1.1) * 32,
-      ty + Math.sin(ang + 1.1) * 32,
-      1.1,
-      [35, 35, 32],
-    );
+    // Shadow line at a realistic offset angle from the shaft (optional for multi-view)
+    if (arrow.shadow !== false) {
+      drawLine(
+        buf,
+        width,
+        height,
+        tx,
+        ty,
+        tx + Math.cos(ang + 1.1) * 32,
+        ty + Math.sin(ang + 1.1) * 32,
+        1.1,
+        [35, 35, 32],
+      );
+    }
     // Shaft body + specular spine + fletching tail
     drawLine(buf, width, height, tx, ty, ex, ey, 2.0, [22, 24, 28]);
     drawLine(buf, width, height, tx + 0.5, ty - 0.5, ex + 0.5, ey - 0.5, 0.7, [155, 160, 168]);
@@ -325,13 +327,11 @@ test("WA 122cm scan, pin edit with loupe, alignment rescan, commit, batch undo, 
   await expect(chips).toHaveCount(countBeforeAdd + 1);
 
   // Drag the newly added pin slightly and confirm the 2.5x zoom loupe appears.
-  const pinLoc = page
-    .getByTestId(`scan-pin-${countBeforeAdd + 1}`)
-    .locator("circle.loc")
-    .first();
-  const pBox = await pinLoc.boundingBox();
-  const px = pBox.x + pBox.width / 2;
-  const py = pBox.y + pBox.height / 2;
+  const pinGroup = page.getByTestId(`scan-pin-${countBeforeAdd + 1}`);
+  await expect(pinGroup).toBeVisible();
+  const stageAfterAdd = await stage.boundingBox();
+  const px = stageAfterAdd.x + stageAfterAdd.width * 0.24;
+  const py = stageAfterAdd.y + stageAfterAdd.height * 0.24;
   await page.mouse.move(px, py);
   await page.mouse.down();
   await page.waitForTimeout(160);
@@ -523,5 +523,184 @@ test("scanner has zero horizontal overflow across viewports and Light/Dark/Field
     expect(overflow, `${c.width}x${c.height} ${c.theme} field=${c.field}`).toBeLessThanOrEqual(1);
     await page.getByTestId("scan-close").click();
   }
+  expect(errors).toEqual([]);
+});
+
+test("multi-photo parallax fusion combines angled shots, shows note, commits, and undoes cleanly", async ({
+  page,
+}) => {
+  const errors = await openActive(page, { faceD: 122, faceType: "single", perEnd: 6 });
+  const views = [-0.34, 0.0, 0.34];
+  const files = views.map((delta, idx) => {
+    const baseArrows = [
+      { gx: -3.0, gy: 1.5, ang: 0.9 + delta, len: 64, shadow: false },
+      { gx: 9.0, gy: -5.5, ang: 0.88 + delta, len: 64, shadow: false },
+    ];
+    // Include a third arrow clearly unobstructed on the right-side view while occluded on earlier views
+    if (idx === 2) {
+      baseArrows.push({ gx: -12.0, gy: 10.0, ang: 0.86 + delta, len: 64, shadow: false });
+    }
+    return {
+      name: `sweep-${idx}.png`,
+      mimeType: "image/png",
+      buffer: makeSyntheticTargetPng({
+        faceD: 122,
+        faceType: "single",
+        arrows: baseArrows,
+        pinholes: [
+          { gx: 18, gy: 16 },
+          { gx: -22, gy: -14 },
+        ],
+      }),
+    };
+  });
+
+  await page.getByTestId("super-scan").click();
+  await expect(page.getByTestId("target-scan-sheet")).toBeVisible();
+  await expect(page.getByTestId("scan-file-input")).toHaveAttribute("multiple", "");
+  await page.getByTestId("scan-file-input").setInputFiles(files);
+  await expect(page.getByTestId("scan-review")).toBeVisible();
+  await expect(page.locator("#scanBusy")).toBeHidden({ timeout: 15000 });
+  await expect(page.getByTestId("scan-multiview-note")).toBeVisible();
+  await expect(page.getByTestId("scan-multiview-note")).toContainText("視点から統合");
+
+  const chips = page.getByTestId("scan-chips").locator(".scanChip");
+  expect(await chips.count()).toBeGreaterThanOrEqual(2);
+  const count = Math.min(6, await chips.count());
+  await page.getByTestId("scan-commit").click();
+  await expect(page.getByTestId("target-scan-sheet")).toHaveCount(0);
+  await expect(page.locator("#recUndoBar")).toBeVisible();
+  await expect(page.locator("#recUndoText")).toContainText(`写真から ${count}射を記入`);
+  await page.locator("#recRestore").click();
+  expect(await page.evaluate(() => db.active.cur.length)).toBe(0);
+  expect(errors).toEqual([]);
+});
+
+test("live moving scan HUD, capture-mode switcher, and video input work with mocked camera stream", async ({
+  page,
+}) => {
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(`console: ${msg.text()}`);
+  });
+  await page.addInitScript(
+    (data) => {
+      if (!globalThis.localStorage.getItem("archeryNote.v1")) {
+        globalThis.localStorage.setItem("archeryNote.v1", JSON.stringify(data));
+      }
+      const cv = document.createElement("canvas");
+      cv.width = 360;
+      cv.height = 480;
+      const g = cv.getContext("2d");
+      let frame = 0;
+      const draw = () => {
+        frame++;
+        const t = (Math.sin(frame * 0.22) + 1) / 2;
+        const tilt = (t - 0.5) * 0.16;
+        const ang = 0.65 + (t - 0.5) * 0.65;
+        g.fillStyle = "#bda880";
+        g.fillRect(0, 0, 360, 480);
+        const cx = 180;
+        const cy = 240;
+        const scaleX = 1 - Math.abs(tilt) * 0.25;
+        const rings = [
+          [150, "#f2f0e8"],
+          [120, "#1c1e22"],
+          [90, "#1c86d2"],
+          [60, "#da2a30"],
+          [30, "#f5ce28"],
+        ];
+        g.save();
+        g.translate(cx, cy);
+        g.scale(scaleX, 1);
+        for (const [r, color] of rings) {
+          g.beginPath();
+          g.arc(0, 0, r, 0, Math.PI * 2);
+          g.fillStyle = color;
+          g.fill();
+        }
+        g.strokeStyle = "#2b2b30";
+        g.lineWidth = 1;
+        for (let k = 1; k <= 10; k++) {
+          g.beginPath();
+          g.arc(0, 0, k * 15, 0, Math.PI * 2);
+          g.stroke();
+        }
+        const tips = [
+          [4, -3],
+          [-22, 16],
+        ];
+        for (const [dx, dy] of tips) {
+          const ex = dx + Math.cos(ang) * 76;
+          const ey = dy + Math.sin(ang) * 76;
+          g.strokeStyle = "#16181c";
+          g.lineWidth = 4;
+          g.beginPath();
+          g.moveTo(dx, dy);
+          g.lineTo(ex, ey);
+          g.stroke();
+          g.strokeStyle = "#9aa0a8";
+          g.lineWidth = 1.2;
+          g.beginPath();
+          g.moveTo(dx + 0.5, dy - 0.5);
+          g.lineTo(ex + 0.5, ey - 0.5);
+          g.stroke();
+          g.strokeStyle = "#30c054";
+          g.lineWidth = 6.5;
+          g.beginPath();
+          g.moveTo(dx + Math.cos(ang) * 60, dy + Math.sin(ang) * 60);
+          g.lineTo(ex, ey);
+          g.stroke();
+          g.fillStyle = "#121216";
+          g.beginPath();
+          g.arc(dx, dy, 2.8, 0, Math.PI * 2);
+          g.fill();
+        }
+        g.restore();
+        globalThis.requestAnimationFrame(draw);
+      };
+      draw();
+      const stream = cv.captureStream(15);
+      Object.defineProperty(globalThis.navigator, "mediaDevices", {
+        configurable: true,
+        value: { getUserMedia: async () => stream },
+      });
+    },
+    seedDb({ faceD: 122, faceType: "single", perEnd: 6 }, { theme: "dark" }),
+  );
+
+  await page.goto("/");
+  await expect(page.locator("#bootFallback")).toBeHidden();
+  await page.getByTestId("super-scan").click();
+  await expect(page.getByTestId("target-scan-sheet")).toBeVisible();
+  await expect(page.getByTestId("scan-capture-mode")).toBeVisible();
+  await expect(
+    page.getByTestId("scan-capture-mode").locator('[data-capture="sweep"]'),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("scan-sweep-meter")).toBeVisible();
+  await expect(page.getByTestId("scan-sweep-btn")).toBeVisible();
+  await expect(page.getByTestId("scan-video-input")).toBeAttached();
+
+  // Switch to still mode and confirm shutter button shows.
+  await page.getByTestId("scan-capture-mode").locator('[data-capture="still"]').click();
+  await expect(page.getByTestId("scan-shutter")).toBeVisible();
+
+  // Switch back to sweep mode and run a live sweep into review.
+  await page.getByTestId("scan-capture-mode").locator('[data-capture="sweep"]').click();
+  await page.getByTestId("scan-sweep-btn").click();
+  await expect(page.getByTestId("scan-live-overlay")).toBeVisible();
+  await page.waitForTimeout(1800);
+  // If still sweeping (not yet auto-finalized), tap sweep button to finish once frames are collected.
+  if (await page.getByTestId("scan-source").isVisible()) {
+    await page.getByTestId("scan-sweep-btn").click();
+  }
+  await expect(page.getByTestId("scan-review")).toBeVisible({ timeout: 10000 });
+  await expect(page.locator("#scanBusy")).toBeHidden({ timeout: 10000 });
+  await expect(page.getByTestId("scan-multiview-note")).toBeVisible();
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - globalThis.innerWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(1);
   expect(errors).toEqual([]);
 });

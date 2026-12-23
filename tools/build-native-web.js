@@ -34,6 +34,7 @@ const files = [
   "index.html",
   "style.min.css",
   ...appScripts,
+  "scripts/43-target-scan-worker.js",
   "manifest.json",
   "sw.js",
   "icon.svg",

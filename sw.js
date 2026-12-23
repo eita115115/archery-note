@@ -31,7 +31,7 @@ const APP_SCRIPTS = [
   "./scripts/70-gear-settings.js",
   "./scripts/90-init.js",
 ];
-const ASSETS = ["./index.html", "./style.min.css", ...APP_SCRIPTS, "./manifest.json", "./icon.svg", "./apple-touch-icon.png"];
+const ASSETS = ["./index.html", "./style.min.css", ...APP_SCRIPTS, "./scripts/43-target-scan-worker.js", "./manifest.json", "./icon.svg", "./apple-touch-icon.png"];
 
 self.addEventListener("install", e => {
   // A new cache name must also contain new bytes, even while old HTTP entries

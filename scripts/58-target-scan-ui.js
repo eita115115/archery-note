@@ -1,11 +1,13 @@
 "use strict";
-/* Archery Note v2: 的の写真から点数を読み取る画面（docs/target-scan-contract.md 4節）。
-   写真・映像・画素は、この画面を開いている間だけメモリに置く。保存も送信もしない。
-   位置の計算は 43-target-scan-core.js、点数は 20-scoring.js、記入は 50-record-view.js の applyScannedArrows が受け持つ。
+/* Archery Note v2: 的の写真から点数を読み取る画面（docs/target-scan-contract.md 4節・6節）。
+   写真・動画・映像・画素は、この画面を開いている間だけメモリに置く。保存も送信もしない。
+   位置の計算は 43-target-scan-core.js（何枚も合わせるときは 43-target-scan-worker.js の中）、点数は 20-scoring.js、記入は 50-record-view.js の applyScannedArrows が受け持つ。
    座標は写真の幅と高さを 1 とした (imgX, imgY)。画面に描くときだけ px に直す */
 const TargetScanUI = (() => {
   const PHOTO_MAX = 1600; /* 手元に置く写真の長い辺（px）。拡大鏡で見ても粗くならない大きさ */
   const DETECT_MAX = 960; /* 読み取りに渡す画像の長い辺（px） */
+  const PHOTOS_MAX = 8; /* 一度に合わせる写真の枚数 */
+  const SWEEP_MS = 6000, SWEEP_FRAMES = 18, SWEEP_GAP = 220; /* 動かしてスキャンする長さ・枚数・間隔（ms） */
   const LOUPE = 132, ZOOM = 2.5;
   const HIT = 22; /* ピンをつかめる半径（px）。直径 44px */
   const UNSURE = 0.6;
@@ -18,6 +20,10 @@ const TargetScanUI = (() => {
   };
   const f1 = (v) => (Number.isFinite(v) ? +v.toFixed(1) : 0);
   const lim = (v, a, b) => Math.max(a, Math.min(b, v));
+  const fitTo = (w, h, max) => {
+    const k = Math.min(1, max / Math.max(w, h));
+    return [Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))];
+  };
   const core = (name) =>
     typeof TargetScan !== "undefined" && TargetScan && typeof TargetScan[name] === "function" ? TargetScan[name] : null;
 
@@ -66,23 +72,38 @@ const TargetScanUI = (() => {
       stage: "source", token: {}, stream: null, urls: new Set(), closed: false,
       image: null, cal: null, anchors: [], good: null, rings: [], arrows: [], labels: [], seq: 0,
       sel: null, mode: "arrows", codes: [], note: "", busy: false, touched: false, drag: null, raf: 0, loupeTimer: 0, fileMsg: "", warnHtml: "",
+      capture: core("createMultiViewSession") ? "sweep" : "still", sweep: null, job: null, multi: null, extra: [],
     };
     const ovl = (S.ovl = document.createElement("div"));
     ovl.className = "ovl scanOvl";
     ovl.innerHTML = `<div class="sheet scanSheet" data-testid="target-scan-sheet" data-stage="source" data-face="${esc(s.faceType)}">
       <div class="scanHead"><h3>写真から点数を読み取る</h3><span id="scanEnd"></span></div>
       <section class="scanSource" data-testid="scan-source" aria-label="写真を撮る・選ぶ">
+        <div class="seg scanCaptureMode" id="scanCapture" role="group" aria-label="撮り方" data-testid="scan-capture-mode" hidden>
+          <button type="button" data-capture="sweep">動かしてスキャン</button>
+          <button type="button" data-capture="still">1枚で撮る</button>
+        </div>
         <div class="scanCam" id="scanCam" data-state="wait">
           <video id="scanVideo" playsinline muted aria-label="カメラの映像"></video>
           ${reticleSvg(s.faceType)}
+          <svg class="scanLive" id="scanLive" data-testid="scan-live-overlay" aria-hidden="true" stroke-linecap="butt"></svg>
           <button type="button" class="scanShutter" id="scanShutter" data-testid="scan-shutter" aria-label="この映像を撮る" hidden><i></i></button>
+          <div class="scanHud" id="scanHud" hidden>
+            <div class="scanMeter" data-testid="scan-sweep-meter">
+              <p id="scanGuide" role="status"></p>
+              <div class="scanBar" id="scanBar" role="progressbar" aria-label="集めた角度" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+              <span id="scanCount"></span>
+            </div>
+            <button type="button" class="scanSweep" id="scanSweep" data-testid="scan-sweep-btn"></button>
+          </div>
         </div>
         <p class="scanMsg" id="scanMsg" role="status"></p>
         <div class="scanPicks">
           <label class="btn sec scanPick"><span>カメラで撮る</span><input type="file" accept="image/*" capture="environment" data-testid="scan-camera-input" aria-label="端末のカメラで的を撮る"></label>
-          <label class="btn sec scanPick"><span>写真を選ぶ</span><input type="file" accept="image/*" data-testid="scan-file-input" aria-label="保存してある写真を選ぶ"></label>
+          <label class="btn sec scanPick"><span>写真を選ぶ</span><input type="file" accept="image/*" multiple data-testid="scan-file-input" aria-label="保存してある写真を選ぶ。8枚まで"></label>
+          <label class="btn sec scanPick"><span>動画から読み取る</span><input type="file" accept="video/*" data-testid="scan-video-input" aria-label="保存してある短い動画を選ぶ"></label>
         </div>
-        <p class="basis scanBasis">的の正面から、輪の全体が入るように撮ると読み取りやすくなります。写真はこの端末の中だけで読み取り、保存しません。</p>
+        <p class="basis scanBasis">的の正面から、輪の全体が入るように撮ると読み取りやすくなります。角度を変えた写真を 8枚まで選ぶか、的の前を左右に動きながら撮った短い動画を選ぶと、重なった矢も探せます。写真と動画はこの端末の中だけで読み取り、保存しません。</p>
       </section>
       <section class="scanReview" data-testid="scan-review" aria-label="読み取った矢の確認" hidden>
         <div class="scanStageBox" id="scanBox">
@@ -99,6 +120,7 @@ const TargetScanUI = (() => {
             <button type="button" data-mode="arrows">矢を調整</button>
             <button type="button" data-mode="align">的枠を合わせる</button>
           </div>
+          <p class="scanMulti" id="scanMulti" data-testid="scan-multiview-note" hidden></p>
           <div class="scanWarn" id="scanWarn" role="status" data-testid="scan-warning" hidden></div>
           <div class="scanTool" id="scanTool"></div>
           <div class="scanChips" id="scanChips" data-testid="scan-chips" role="group" aria-label="読み取った矢"></div>
@@ -118,12 +140,17 @@ const TargetScanUI = (() => {
     q("#scanRetake").onclick = () => retake(S);
     q("#scanCommit").onclick = () => commit(S);
     q("#scanShutter").onclick = () => shoot(S);
+    q("#scanSweep").onclick = () => tapSweep(S);
+    ovl.querySelectorAll("[data-capture]").forEach((b) => (b.onclick = () => setCapture(S, b.dataset.capture)));
     ovl.querySelectorAll('input[type="file"]').forEach((input) => {
       input.disabled = !ready;
       input.onchange = () => {
-        const file = input.files && input.files[0];
-        if (file) readFile(S, file);
+        const files = [...(input.files || [])];
         input.value = "";
+        if (!files.length) return;
+        if (input.accept === "video/*") readVideo(S, files[0]);
+        else if (files.length > 1) readFiles(S, files);
+        else readFile(S, files[0]);
       };
     });
     ovl.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => setMode(S, b.dataset.mode)));
@@ -140,7 +167,10 @@ const TargetScanUI = (() => {
     S.onHide = () => {
       if (document.visibilityState === "hidden") {
         resume = S.stage === "source" && q("#scanCam").dataset.state !== "off";
-        if (resume) stopCamera(S);
+        /* 動画や何枚かの写真を読み取っている途中なら、それも止める（確かめている途中の写真は残す） */
+        const cut = !!S.job;
+        if (resume || cut) stopCamera(S);
+        if (cut) q("#scanMsg").textContent = S.fileMsg = "画面を離れたので、読み取りを止めました。もう一度選んでください。";
       } else if (resume && S.stage === "source" && !S.stream && !S.urls.size) startCamera(S);
     };
     document.addEventListener("visibilitychange", S.onHide);
@@ -158,6 +188,8 @@ const TargetScanUI = (() => {
 
   /* ---------- 片づけ ---------- */
   function stopCamera(S) {
+    stopSweep(S);
+    stopJob(S);
     S.token = {};
     const stream = S.stream;
     S.stream = null;
@@ -177,6 +209,7 @@ const TargetScanUI = (() => {
     Object.assign(S, {
       image: null, cal: null, good: null, anchors: [], rings: [], arrows: [], labels: [], codes: [],
       sel: null, drag: null, raf: 0, note: "", busy: false, touched: false,
+      multi: null, extra: [],
     });
     S.q("#scanLoupe").hidden = true;
     S.q("#scanOverlay").replaceChildren();
@@ -215,7 +248,7 @@ const TargetScanUI = (() => {
   /* ---------- 写真を用意する ---------- */
   function camState(S, state, text) {
     S.q("#scanCam").dataset.state = state;
-    S.q("#scanShutter").hidden = state !== "live";
+    paintCapture(S);
     /* 写真を開けなかった案内は、遅れて届くカメラの案内で消さない */
     if (!S.fileMsg) S.q("#scanMsg").textContent = text;
   }
@@ -251,7 +284,7 @@ const TargetScanUI = (() => {
       v.srcObject = stream;
       await v.play();
       if (stale()) return;
-      camState(S, "live", S.face.faceType === "triple" ? "3つの的を、画面の輪に重ねて撮ってください。" : "的の輪を、画面の輪に重ねて撮ってください。");
+      camState(S, "live", liveText(S));
     } catch (e) {
       if (stream) stream.getTracks().forEach((t) => t.stop());
       if (stale()) return;
@@ -261,15 +294,24 @@ const TargetScanUI = (() => {
     }
   }
   /* 画面に見えている範囲だけを切り出す（映像は枠いっぱいに広げて出しているため） */
+  function cropOf(S) {
+    const v = S.q("#scanVideo"), vw = v.videoWidth, vh = v.videoHeight, box = v.getBoundingClientRect();
+    if (!S.stream || !vw || !vh || !box.width || !box.height) return null;
+    const k = Math.min(vw / box.width, vh / box.height), w = box.width * k, h = box.height * k;
+    return [v, (vw - w) / 2, (vh - h) / 2, w, h];
+  }
   function shoot(S) {
-    const v = S.q("#scanVideo"), vw = v.videoWidth, vh = v.videoHeight;
-    if (!S.stream || !vw || !vh) return;
-    const box = v.getBoundingClientRect(), k = Math.min(vw / box.width, vh / box.height);
-    const w = box.width * k, h = box.height * k;
+    const crop = cropOf(S);
+    if (!crop) return;
     nativePulse("light");
-    takePhoto(S, v, (vw - w) / 2, (vh - h) / 2, w, h);
+    takePhoto(S, ...crop);
   }
   function readFile(S, file) {
+    stopSweep(S);
+    if (S.job) {
+      stopJob(S);
+      if (S.q("#scanCam").dataset.state !== "off") startCamera(S);
+    }
     const token = (S.fileToken = {});
     const url = URL.createObjectURL(file);
     S.urls.add(url);
@@ -289,24 +331,21 @@ const TargetScanUI = (() => {
     img.onerror = () => done(false);
     img.src = url;
   }
-  function takePhoto(S, source, sx, sy, sw, sh) {
-    const fit = (max) => {
-      const k = Math.min(1, max / Math.max(sw, sh));
-      return [Math.max(1, Math.round(sw * k)), Math.max(1, Math.round(sh * k))];
-    };
+  /* fused は何枚かを合わせた結果。無ければ、この 1枚から読み取る */
+  function takePhoto(S, source, sx, sy, sw, sh, fused, extra) {
     const photo = S.q("#scanPhoto");
     const small = document.createElement("canvas");
     try {
-      [photo.width, photo.height] = fit(PHOTO_MAX);
+      [photo.width, photo.height] = fitTo(sw, sh, PHOTO_MAX);
       photo.getContext("2d").drawImage(source, sx, sy, sw, sh, 0, 0, photo.width, photo.height);
-      [small.width, small.height] = fit(DETECT_MAX);
+      [small.width, small.height] = fitTo(sw, sh, DETECT_MAX);
       const ctx = small.getContext("2d", { willReadFrequently: true });
       ctx.drawImage(photo, 0, 0, small.width, small.height);
       S.image = ctx.getImageData(0, 0, small.width, small.height);
     } catch (_) {
       dropPhoto(S);
       S.q("#scanMsg").textContent = S.fileMsg = "この写真は読み取れませんでした。別の写真を選んでください。";
-      return;
+      return false;
     } finally {
       small.width = small.height = 0;
     }
@@ -314,7 +353,507 @@ const TargetScanUI = (() => {
     S.fileMsg = "";
     S.q("#scanStage").style.setProperty("--ar", String(photo.width / photo.height));
     showStage(S, "review");
-    detect(S, false);
+    S.extra = extra || [];
+    if (fused) {
+      S.multi = fused.multiView || null;
+      S.q("#scanBusy").hidden = true;
+      adopt(S, fused, false);
+    } else detect(S, false);
+    return true;
+  }
+
+  /* ---------- 何枚かの写真を合わせる（docs/target-scan-contract.md 6節） ---------- */
+  /* 動かしてスキャン・何枚かの写真・動画は、どれも 1枚ずつ同じ所へ渡す。前の 1枚の答えが返るまで次を渡さない。
+     手元に残す大きな写真は、いちばんはっきり写った 1枚と、いま調べている 1枚だけ */
+  const newFrames = () => ({ engine: null, pend: null, best: null, small: null, cal: null, index: -1, seen: 0, accepted: 0, progress: {}, dead: false, release: null });
+  function dropFrames(F) {
+    F.dead = true;
+    if (F.engine) F.engine.close();
+    if (F.release) F.release();
+    [F.pend, F.best, F.small].forEach((c) => c && (c.width = c.height = 0));
+    F.engine = F.pend = F.best = F.small = F.cal = null;
+  }
+  /* 途中で計算の場所を移したときは、集めた角度を数え直す */
+  const recount = (F) => Object.assign(F, { cal: null, index: -1, seen: 0, accepted: 0, progress: {} });
+  function snapFrame(F, source, sx, sy, sw, sh) {
+    const pend = (F.pend = F.pend || document.createElement("canvas")), small = (F.small = F.small || document.createElement("canvas"));
+    [pend.width, pend.height] = fitTo(sw, sh, PHOTO_MAX);
+    pend.getContext("2d").drawImage(source, sx, sy, sw, sh, 0, 0, pend.width, pend.height);
+    [small.width, small.height] = fitTo(sw, sh, DETECT_MAX);
+    const ctx = small.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(pend, 0, 0, small.width, small.height);
+    return ctx.getImageData(0, 0, small.width, small.height);
+  }
+  /* 確かめる画面に出す 1枚。的が写っていない間は、最初の 1枚を仮に置く */
+  function keepFrame(F, r) {
+    F.seen++;
+    if (r.accepted) F.accepted++;
+    if (r.progress) F.progress = r.progress;
+    if (F.best && !(r.accepted && (r.isBest || F.index < 0))) return;
+    [F.best, F.pend] = [F.pend, F.best];
+    if (r.accepted) {
+      F.cal = r.calibration || null;
+      F.index = Number.isFinite(r.frameIndex) ? r.frameIndex : F.seen - 1;
+    }
+  }
+  /* 矢の位置は、必ず画面に出す写真の上の位置にする */
+  function fusedResult(F, r) {
+    if (F.accepted < 2 || !r || !r.ok) return null;
+    const multi = r.multiView || {}, f = core("projectTargetToImage");
+    if (F.cal && f && Number.isFinite(multi.bestFrameIndex) && multi.bestFrameIndex !== F.index) {
+      const arrows = (r.arrows || []).map((a) => ({ ...a, ...f(a.gx, a.gy, F.cal) }));
+      return { ...r, calibration: F.cal, arrows };
+    }
+    return r;
+  }
+
+  const later = (fn) =>
+    new Promise((resolve, reject) => {
+      setTimeout(() => {
+        try {
+          resolve(fn());
+        } catch (e) {
+          reject(e);
+        }
+      }, 0);
+    });
+  /* 合わせる部品が無いとき。1枚ずつ読み取り、いちばん確かな 1枚を使う */
+  function soloSession(opts) {
+    let best = null, n = 0;
+    return {
+      addFrame(image) {
+        const r = core("analyzeImage")(image, opts), sure = r.ok ? (r.calibration && r.calibration.confidence) || 0 : -1;
+        const isBest = r.ok && (!best || sure > best.sure);
+        if (isBest) best = { sure, r };
+        return { accepted: !!r.ok, isBest, frameIndex: n++, calibration: r.calibration };
+      },
+      finalize: () => (best ? best.r : null),
+      reset: () => (best = null),
+    };
+  }
+  function localEngine(opts) {
+    const make = core("createMultiViewSession"), session = make ? make(opts) : soloSession(opts);
+    return {
+      local: true,
+      add: (image, meta) => later(() => session.addFrame(image, meta)),
+      finalize: () => later(() => session.finalize()),
+      close: () => session.reset(),
+    };
+  }
+  /* 画面を止めないよう、計算は別の場所（Worker）に任せる。画素は渡しきりで、戻ってこない */
+  function workerEngine(opts) {
+    const worker = new window.Worker("scripts/43-target-scan-worker.js"), waits = new Map();
+    let id = 0, dead = null;
+    const stop = (why) => {
+      if (dead) return;
+      dead = new Error(why);
+      worker.terminate();
+      waits.forEach((w) => {
+        clearTimeout(w.timer);
+        w.reject(dead);
+      });
+      waits.clear();
+    };
+    worker.onerror = (e) => {
+      if (e && e.preventDefault) e.preventDefault();
+      stop("worker failed");
+    };
+    worker.onmessageerror = () => stop("worker message failed");
+    worker.onmessage = ({ data }) => {
+      const w = data && waits.get(data.id);
+      if (!w) return;
+      if (!data.ok) return stop(data.error || "worker failed");
+      waits.delete(data.id);
+      clearTimeout(w.timer);
+      w.resolve(data.result);
+    };
+    const ask = (cmd, ms, data, transfer) =>
+      new Promise((resolve, reject) => {
+        if (dead) return reject(dead);
+        const key = ++id;
+        waits.set(key, { resolve, reject, timer: setTimeout(() => stop("worker timeout"), ms) });
+        worker.postMessage({ id: key, cmd, ...data }, transfer || []);
+      });
+    return {
+      local: false,
+      ready: () => ask("init", 3000, { opts }),
+      add: (image, meta) => ask("frame", 5000, { width: image.width, height: image.height, buffer: image.data.buffer, meta }, [image.data.buffer]),
+      finalize: () => ask("finalize", 8000),
+      close: () => stop("closed"),
+    };
+  }
+  async function openEngine(F, opts, local) {
+    if (!local && core("createMultiViewSession") && typeof window.Worker === "function") {
+      try {
+        const engine = (F.engine = workerEngine(opts));
+        await engine.ready();
+        return;
+      } catch (_) {
+        if (F.engine) F.engine.close();
+      }
+    }
+    if (!F.dead) F.engine = localEngine(opts);
+  }
+  const fuseOptions = (S, maxFrames) => ({ ...S.face, expectedArrows: Math.max(1, +S.s.perEnd || 6), maxFrames });
+
+  /* ---------- 動かしてスキャン ---------- */
+  const camLive = (S) => S.q("#scanCam").dataset.state === "live";
+  const liveText = (S) => (S.capture === "sweep" ? "" : S.face.faceType === "triple" ? "3つの的を、画面の輪に重ねて撮ってください。" : "的の輪を、画面の輪に重ねて撮ってください。");
+  function setCapture(S, capture) {
+    if (S.capture === capture) return;
+    stopSweep(S);
+    S.capture = capture;
+    paintCapture(S);
+    S.fileMsg = "";
+    if (camLive(S)) S.q("#scanMsg").textContent = liveText(S);
+  }
+  function paintCapture(S) {
+    const cam = S.q("#scanCam"), sweep = S.capture === "sweep", live = camLive(S);
+    cam.dataset.hud = S.capture;
+    S.q("#scanShutter").hidden = !live || sweep;
+    S.q("#scanHud").hidden = !live || !sweep;
+    S.q("#scanCapture").hidden = cam.dataset.state === "off" || !core("createMultiViewSession");
+    S.ovl.querySelectorAll("[data-capture]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.capture === S.capture)));
+    paintHud(S);
+  }
+  function paintHud(S) {
+    const F = S.sweep, p = F ? F.progress : {}, say = S.q("#scanGuide"), bar = S.q("#scanBar"), btn = S.q("#scanSweep");
+    const slow = F && F.blurAt && performance.now() - F.blurAt < 1200;
+    const text = F && F.enough ? "十分な角度がそろいました" : slow ? "少しゆっくり動かしてください" : "的を写したまま、ゆっくり左右に動かしてください";
+    if (say.textContent !== text) say.textContent = text; /* 同じ文を読み上げ直さない */
+    const pct = F ? Math.round(F.ratio * 100) : 0;
+    bar.style.setProperty("--k", String(pct / 100));
+    bar.setAttribute("aria-valuenow", String(pct));
+    bar.setAttribute("aria-valuetext", `${Math.round(p.sweepDeg || 0)}度`);
+    S.q("#scanHud").dataset.state = !F ? "idle" : F.enough ? "ready" : "sweep";
+    S.q("#scanCount").textContent = `${F ? F.accepted : 0}枚・矢 ${F ? F.sure : 0}本`;
+    btn.textContent = !F ? "スキャンを始める" : F.closing ? "読み取っています" : F.accepted >= 2 ? "ここで読み取る" : "スキャンをやめる";
+    btn.disabled = !!(F && F.closing);
+  }
+  function stopSweep(S) {
+    const F = S.sweep;
+    S.sweep = null;
+    if (F) {
+      clearTimeout(F.timer);
+      cancelAnimationFrame(F.raf);
+      dropFrames(F);
+    }
+    S.q("#scanLive").replaceChildren();
+    delete S.q("#scanCam").dataset.lock;
+    paintHud(S);
+  }
+  function tapSweep(S) {
+    const F = S.sweep;
+    if (!F) return startSweep(S);
+    if (F.closing) return;
+    nativePulse("light");
+    if (F.accepted < 2) return stopSweep(S);
+    F.done = true;
+    if (F.wake) F.wake();
+  }
+  async function startSweep(S) {
+    if (!S.stream || !camLive(S)) return;
+    const F = (S.sweep = Object.assign(newFrames(), { timer: 0, raf: 0, wake: null, done: false, closing: false, enough: false, blurAt: 0, ratio: 0, sure: 0, still: 0, count: -1, shape: null, lockAt: 0 }));
+    const alive = () => S.sweep === F && !S.closed, opts = fuseOptions(S, SWEEP_FRAMES);
+    S.q("#scanMsg").textContent = S.fileMsg = "";
+    nativePulse("light");
+    paintHud(S);
+    try {
+      await openEngine(F, opts, false);
+      let from = performance.now();
+      while (alive() && !F.done) {
+        const t = performance.now();
+        if (t - from >= SWEEP_MS || F.seen >= SWEEP_FRAMES) break;
+        const crop = cropOf(S), image = crop && snapFrame(F, ...crop);
+        if (image) {
+          let r = null;
+          try {
+            r = await F.engine.add(image, { index: F.seen, t: Math.round(t - from) });
+          } catch (e) {
+            if (!alive()) return;
+            if (!F.engine.local) {
+              /* 別の場所の計算が止まったら、この画面の中で最初から集め直す */
+              F.engine.close();
+              F.engine = localEngine(opts);
+              Object.assign(recount(F), { enough: false, ratio: 0, sure: 0, still: 0, count: -1 });
+              from = performance.now();
+              paintHud(S);
+              continue;
+            }
+            console.warn("[target-scan]", e);
+          }
+          if (!alive()) return;
+          takeFrame(S, F, r || { accepted: false });
+        }
+        if (F.done) break;
+        const wait = Math.max(F.engine.local ? 60 : 0, SWEEP_GAP - (performance.now() - t));
+        await new Promise((resolve) => {
+          F.wake = resolve;
+          F.timer = setTimeout(resolve, wait);
+        });
+      }
+      if (!alive()) return;
+      F.closing = true;
+      paintHud(S);
+      if (F.accepted < 2) {
+        stopSweep(S);
+        S.q("#scanMsg").textContent = "的の輪を続けて読み取れませんでした。的の全体が写る所から、もう一度始めてください。";
+        return;
+      }
+    } catch (e) {
+      if (!alive()) return;
+      console.warn("[target-scan]", e);
+      stopSweep(S);
+      S.q("#scanMsg").textContent = "動かしながらの読み取りを始められませんでした。「1枚で撮る」か、写真を選んでください。";
+      return;
+    }
+    let r = null;
+    try {
+      r = await F.engine.finalize();
+    } catch (e) {
+      if (alive()) console.warn("[target-scan]", e);
+    }
+    if (!alive()) return;
+    const fused = fusedResult(F, r), extra = [];
+    if (!fused) extra.push("角度を変えた映像を合わせられなかったので、1枚の写真から読み取りました。");
+    else if (!F.enough) extra.push("カメラの動きが小さかったので、重なった矢は読み取れていないことがあります。");
+    nativePulse("light");
+    if (!takePhoto(S, F.best, 0, 0, F.best.width, F.best.height, fused, extra)) stopSweep(S);
+  }
+  function takeFrame(S, F, r) {
+    const p = r.progress || {}, arrows = Array.isArray(r.fusedArrows) ? r.fusedArrows : [];
+    keepFrame(F, r);
+    if (r.reason === "blurry") F.blurAt = performance.now();
+    F.ratio = Math.max(F.ratio, lim(+p.ratio || 0, 0, 1));
+    /* 動かさずに枚数だけがそろったときは、角度がそろったとは言わない */
+    if (!F.enough && p.ready && (p.sweepDeg >= 10 || p.ratio >= 1)) {
+      F.enough = true;
+      nativePulse("light");
+    }
+    if (r.accepted) {
+      F.sure = arrows.filter(confirmed).length;
+      F.still = F.sure === F.count ? F.still + 1 : 0;
+      F.count = F.sure;
+      if (F.enough && F.ratio >= 1 && F.still >= 2) F.done = true;
+    }
+    paintHud(S);
+    lockLive(S, F, r.accepted ? r.calibration : null, arrows);
+  }
+  const confirmed = (a) => !!a.parallaxConfirmed || a.views >= 2;
+
+  /* いまの映像に、的の輪と見つけた矢を重ねる。位置はいま届いた 1枚の的の傾きから求める */
+  function lockLive(S, F, cal, arrows) {
+    const now = performance.now(), cam = S.q("#scanCam"), ring = core("projectRingPoints"), dot = core("projectTargetToImage");
+    if (!cal || !cal.homography || !ring || !dot) {
+      if (F.shape && now - F.lockAt > 900) {
+        cancelAnimationFrame(F.raf);
+        F.shape = null;
+        S.q("#scanLive").replaceChildren();
+        delete cam.dataset.lock;
+      }
+      return;
+    }
+    const plan = ringPlan(S.face.faceType), w = ringW(S.face.faceD, S.face.faceType), next = { rings: [], pins: [] };
+    plan.centers.forEach((cy) => plan.main.forEach((k) => next.rings.push(ring(cal, k * w, { cx: 0, cy, steps: 48 }) || [])));
+    arrows.forEach((a) => {
+      const at = dot(a.gx, a.gy, cal);
+      if (at) next.pins.push({ ...at, a });
+    });
+    const from = F.shape, still = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    F.lockAt = now;
+    cam.dataset.lock = "on";
+    cancelAnimationFrame(F.raf);
+    /* 1秒に 4〜5回の結果のあいだを短くつなぐ。遠く離れた点どうしはつながない */
+    const mix = (a, b, k) => (a && Math.hypot(a.imgX - b.imgX, a.imgY - b.imgY) < 0.15 ? { ...b, imgX: a.imgX + (b.imgX - a.imgX) * k, imgY: a.imgY + (b.imgY - a.imgY) * k } : b);
+    const step = () => {
+      if (S.sweep !== F) return;
+      const k = from && !still ? Math.min(1, (performance.now() - now) / 160) : 1;
+      F.shape =
+        k < 1
+          ? {
+              rings: next.rings.map((pts, i) => (from.rings[i] && from.rings[i].length === pts.length ? pts.map((p, j) => mix(from.rings[i][j], p, k)) : pts)),
+              pins: next.pins.map((p) => mix(from.pins.find((q) => Math.hypot(q.a.gx - p.a.gx, q.a.gy - p.a.gy) < 1.3), p, k)),
+            }
+          : next;
+      drawLive(S, F.shape);
+      if (k < 1) F.raf = requestAnimationFrame(step);
+    };
+    step();
+  }
+  function drawLive(S, shape) {
+    const cam = S.q("#scanCam"), svg = S.q("#scanLive"), w = cam.clientWidth, h = cam.clientHeight;
+    if (!w || !h) return;
+    const d = shape.rings.map((pts) => pathOf(pts, w, h)).join("");
+    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    svg.innerHTML = `<path class="halo" d="${d}"/><path class="main" d="${d}"/>${shape.pins
+      .map(({ imgX, imgY, a }) => {
+        const at = `cx="${f1(imgX * w)}" cy="${f1(imgY * h)}" r="7"`, z = zoneStyle(typeof a.s === "number" ? a.s : 0, a.X, S.face.faceType);
+        return `<g class="livePin${confirmed(a) ? "" : " is-unsure"}"><circle class="back" ${at}/><circle ${at}${confirmed(a) ? ` style="fill:${z.bg}"` : ""}/></g>`;
+      })
+      .join("")}`;
+  }
+
+  /* ---------- 何枚かの写真・動画 ---------- */
+  function stopJob(S) {
+    const F = S.job;
+    S.job = null;
+    if (F) dropFrames(F);
+  }
+  /* el の出来事を待つ。開けなかったときと、待っても来ないときは false */
+  function until(el, name, ms) {
+    return new Promise((resolve) => {
+      const end = (ok) => {
+        clearTimeout(timer);
+        el.removeEventListener(name, yes);
+        el.removeEventListener("error", no);
+        resolve(ok);
+      };
+      const yes = () => end(true), no = () => end(false), timer = setTimeout(no, ms);
+      el.addEventListener(name, yes);
+      el.addEventListener("error", no);
+    });
+  }
+  const rest = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  function readFiles(S, files) {
+    const used = files.slice(0, PHOTOS_MAX), left = files.length - used.length;
+    return runJob(S, {
+      open: async () => used.length,
+      grab: async (F, i) => {
+        const img = new Image(), url = URL.createObjectURL(used[i]);
+        F.release = () => {
+          F.release = null;
+          img.src = "";
+          URL.revokeObjectURL(url);
+        };
+        img.src = url;
+        const ok = await until(img, "load", 15000);
+        return ok && img.naturalWidth ? { el: img, w: img.naturalWidth, h: img.naturalHeight, close: F.release } : null;
+      },
+      start: "写真を開いています。",
+      say: (i, n) => `写真を読み取っています（${i}/${n}枚）。`,
+      fail: "写真を開けませんでした。別の写真を選んでください。",
+      extra: left > 0 ? [`写真は ${PHOTOS_MAX}枚まで使います。残りの ${left}枚は読み取っていません。`] : [],
+      few: "角度を変えた写真を合わせられなかったので、1枚の写真から読み取りました。",
+      part: (k, n) => `${n}枚のうち、的の輪を読み取れた ${k}枚を使いました。`,
+    });
+  }
+  function readVideo(S, file) {
+    let v = null, length = 0;
+    return runJob(S, {
+      open: async (F) => {
+        const url = URL.createObjectURL(file);
+        v = document.createElement("video");
+        F.release = () => {
+          F.release = null;
+          v.pause();
+          v.removeAttribute("src");
+          v.load();
+          v.remove();
+          URL.revokeObjectURL(url);
+        };
+        v.className = "scanClip";
+        v.muted = v.playsInline = true;
+        v.preload = "auto";
+        v.tabIndex = -1;
+        v.setAttribute("aria-hidden", "true");
+        S.q(".scanSource").append(v);
+        v.src = url;
+        if (!(await until(v, "loadedmetadata", 12000)) || F.dead) return 0;
+        /* iPhone は一度再生しないと、止めた場面を描けない */
+        await Promise.race([Promise.resolve(v.play()).catch(() => {}), rest(1500)]);
+        v.pause();
+        length = v.duration;
+        if (!Number.isFinite(length)) {
+          /* 長さの書かれていない動画は、終わりまで進めて長さを知る */
+          const ended = until(v, "seeked", 5000);
+          v.currentTime = 1e7;
+          await ended;
+          length = Number.isFinite(v.duration) ? v.duration : v.currentTime;
+        }
+        return length > 0 && length < 1e7 ? lim(Math.round(length * 2), 8, 12) : 0;
+      },
+      grab: async (F, i, n) => {
+        const seeked = until(v, "seeked", 5000);
+        const drawn = typeof v.requestVideoFrameCallback === "function" ? new Promise((resolve) => v.requestVideoFrameCallback(resolve)) : null;
+        v.currentTime = (length * (i + 0.5)) / n;
+        const ok = await seeked;
+        if (ok && drawn) await Promise.race([drawn, rest(120)]);
+        return ok && v.videoWidth ? { el: v, w: v.videoWidth, h: v.videoHeight } : null;
+      },
+      start: "動画を開いています。",
+      say: (i, n) => `動画を読み取っています（${i}/${n}）。`,
+      fail: "この動画は開けませんでした。別の動画か、写真を選んでください。",
+      extra: [],
+      few: "動画の角度を合わせられなかったので、1枚の場面から読み取りました。",
+      part: null,
+    });
+  }
+  async function runJob(S, work) {
+    const cam = S.q("#scanCam").dataset.state;
+    stopCamera(S);
+    S.fileToken = {};
+    const F = (S.job = newFrames()), alive = () => S.job === F && !S.closed;
+    const say = (text) => (S.q("#scanMsg").textContent = S.fileMsg = text);
+    if (cam !== "off") camState(S, "wait", "");
+    say(work.start);
+    let r = null, total = 0;
+    const feed = async (local) => {
+      await openEngine(F, fuseOptions(S, total), local);
+      for (let i = 0; i < total && alive(); i++) {
+        say(work.say(i + 1, total));
+        const shot = await work.grab(F, i, total);
+        if (!alive()) return;
+        if (!shot) {
+          if (F.release && !work.part) continue; /* 動画は開いたまま、次の場面へ進む */
+          if (F.release) F.release();
+          continue;
+        }
+        let image = null;
+        try {
+          image = snapFrame(F, shot.el, 0, 0, shot.w, shot.h);
+        } catch (_) {}
+        if (shot.close) shot.close();
+        if (!image) continue;
+        let got = null;
+        try {
+          got = await F.engine.add(image, { index: i });
+        } catch (e) {
+          if (!alive() || !F.engine.local) throw e;
+          console.warn("[target-scan]", e);
+        }
+        if (!alive()) return;
+        keepFrame(F, got || { accepted: false });
+      }
+      if (alive()) r = await F.engine.finalize();
+    };
+    try {
+      total = await work.open(F);
+      if (!alive()) return;
+      if (total) {
+        try {
+          await feed(false);
+        } catch (e) {
+          if (!alive()) return;
+          if (!F.engine || F.engine.local) throw e;
+          /* 別の場所の計算が止まったら、この画面の中で最初からやり直す */
+          F.engine.close();
+          recount(F);
+          await feed(true);
+        }
+      }
+    } catch (e) {
+      if (alive()) console.warn("[target-scan]", e);
+    }
+    if (!alive()) return;
+    if (F.best) {
+      const fused = fusedResult(F, r), extra = work.extra.slice();
+      if (F.accepted && !fused) extra.push(work.few);
+      else if (fused && work.part && F.accepted < total) extra.push(work.part(F.accepted, total));
+      if (takePhoto(S, F.best, 0, 0, F.best.width, F.best.height, fused, extra)) return;
+    }
+    stopJob(S);
+    say(work.fail);
+    if (cam !== "off") startCamera(S);
   }
 
   /* ---------- 読み取り ---------- */
@@ -345,6 +884,8 @@ const TargetScanUI = (() => {
   }
   function adopt(S, r, again) {
     const found = !!(r && r.ok);
+    /* 再検出は手元の 1枚だけで行うので、合わせた枚数はもう言わない */
+    if (again) Object.assign(S, { multi: null, extra: [] });
     S.codes = r && Array.isArray(r.warnings) ? r.warnings.filter((c) => CODE_TEXT[c]) : [];
     if (!found && !S.codes.length) S.codes = ["target_not_found"];
     if (!again) {
@@ -356,8 +897,8 @@ const TargetScanUI = (() => {
       S.good = S.anchors.map((a) => ({ ...a }));
     }
     ringLines(S);
-    /* 再検出では、手で足した矢と動かした矢を残し、その近くに見つかった矢は重ねない */
-    const kept = again ? S.arrows.filter((a) => a.manual) : [];
+    /* 再検出では、手で足した矢と動かした矢、この 1枚では隠れている矢を残し、その近くに見つかった矢は重ねない */
+    const kept = again ? S.arrows.filter((a) => a.manual || a.unoccluded) : [];
     const near = Math.max(1.6 * S.face.arrowR, 0.7);
     const fresh = (found && Array.isArray(r.arrows) ? r.arrows : [])
       .filter((a) => Number.isFinite(a.gx) && Number.isFinite(a.gy) && !kept.some((k) => Math.hypot(k.gx - a.gx, k.gy - a.gy) < near))
@@ -472,7 +1013,7 @@ const TargetScanUI = (() => {
     });
   }
   function warningLines(S, count, left) {
-    const out = S.codes.map((c) => CODE_TEXT[c]);
+    const out = S.extra.concat(S.codes.map((c) => CODE_TEXT[c]));
     if (!S.codes.includes("target_not_found")) {
       if (!S.arrows.length) out.push("矢を見つけられませんでした。「矢を調整」で写真をタップすると、矢を足せます。");
       else if (S.arrows.some((a) => a.confidence < UNSURE)) out.push("点線の輪の矢は、はっきり写っていません。位置を確かめてください。");
@@ -491,6 +1032,10 @@ const TargetScanUI = (() => {
       if (S.warnHtml !== warnHtml) warn.innerHTML = S.warnHtml = warnHtml; /* 同じ文を読み上げ直さない */
       warn.hidden = !lines.length;
     }
+
+    const note = S.q("#scanMulti"), hid = S.multi ? S.multi.occludedRecovered || 0 : 0;
+    note.hidden = !S.multi;
+    note.textContent = S.multi ? `${S.multi.framesAccepted}視点から統合${hid ? `・隠れていた ${hid}本を補完` : ""}` : "";
 
     const focused = document.activeElement, keep = focused && S.ovl.contains(focused) ? focused.dataset : {};
     const tool = S.q("#scanTool"), a = selected(S);

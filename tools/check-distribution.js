@@ -86,6 +86,7 @@ async function main() {
   );
   for (const file of [
     "style.min.css",
+    "scripts/43-target-scan-worker.js",
     "manifest.json",
     "sw.js",
     "icon.svg",

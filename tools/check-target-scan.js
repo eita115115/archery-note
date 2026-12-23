@@ -16,6 +16,7 @@ assert.ok(Object.isFrozen(scan));
 assert.deepEqual(Object.keys(scan).sort(),[
   "defaultAnchorTargets","calibrateFromAnchors","projectTargetToImage","projectImageToTarget",
   "projectRingPoints","reprojectPoint","analyzeImage","rescanWithCalibration",
+  "measureSharpness","createMultiViewSession","fuseMultiViewFrames",
 ].sort());
 
 const cases = [
@@ -38,15 +39,17 @@ function photograph(scene, degrees, light) {
   const scale = height*(scene.crop ? 1.43 : 0.84)/(strip ? 64 : faceD);
   const ox = width*(scene.neighbor ? 0.23 : scene.crop ? 0.66 : 0.518), oy = height*(scene.crop ? 0.62 : 0.492);
   const tilt = degrees*Math.PI/180, c = Math.cos(tilt), k = Math.sin(tilt)*scale/1250;
-  const pitch = degrees === 15;
-  function camera(x,y) {
-    const z = 1+k*(pitch ? y : x);
-    return { imgX:(ox+scale*x*(pitch ? 1 : c)/z)/width, imgY:(oy-scale*y*(pitch ? c : 1)/z)/height };
+  const pitch = !scene.rods && degrees === 15;
+  // Camera orbits the target at a fixed distance. Depth is positive out of the paper.
+  function camera(x,y,depth = 0) {
+    const z = 1+k*(pitch ? y : x)-depth*c*scale/1250;
+    const u = (x*(pitch ? 1 : c)+depth*Math.sin(tilt))/z;
+    return { imgX:(ox+scale*u)/width, imgY:(oy-scale*y*(pitch ? c : 1)/z)/height, scale:scale/z };
   }
   const data = new Uint8Array(width*height*4);
   const black = light === "shade" ? [28,30,28] : pigments[3];
   const colors = [gold,pigments[1],pigments[2],black,paper];
-  let state = 98213 + degrees;
+  let state = 98213 + (scene.rods ? 0 : degrees);
   function random() {
     state = (1664525*state + 1013904223) >>> 0;
     return state / 4294967296;
@@ -137,7 +140,8 @@ function photograph(scene, degrees, light) {
       }
     }
   }
-  if (!scene.shadowOnly) tips.forEach(([x,y],n) => {
+  if (scene.rods) drawSweep(scene,camera,mark,blend,width,height);
+  else if (!scene.shadowOnly) tips.forEach(([x,y],n) => {
     const p = camera(x,y), sx = p.imgX*width, sy = p.imgY*height;
     const direction = (scene.long ? scene.long[n][0] : -42 - 12*(n%4) + degrees*0.5) * Math.PI/180;
     const dx = Math.cos(direction), dy = Math.sin(direction);
@@ -173,6 +177,44 @@ function photograph(scene, degrees, light) {
     }
   }
   return { image:{width,height,data}, camera, holes };
+}
+
+// The shafts and fins are fixed in world coordinates. Draw slices from
+// paper to camera so that the front vane really hides the other contact.
+function drawSweep(scene,camera,mark,blend,width,height) {
+  const { tips, rods, arrowR } = scene;
+  for (const [x,y,dx,dy] of scene.cast) {
+    const a = camera(x,y), b = camera(x+dx,y+dy);
+    const sx = a.imgX*width, sy = a.imgY*height;
+    const ux = b.imgX*width-sx, uy = b.imgY*height-sy;
+    const rr = a.scale*arrowR*1.4;
+    for (let j = Math.floor(sy+Math.min(0,uy)-rr-1); j < sy+Math.max(0,uy)+rr+1; j++) {
+      for (let i = Math.floor(sx+Math.min(0,ux)-rr-1); i < sx+Math.max(0,ux)+rr+1; i++) {
+        const t = Math.max(0,Math.min(1,((i+0.5-sx)*ux+(j+0.5-sy)*uy)/(ux*ux+uy*uy)));
+        const side = Math.hypot(i+0.5-sx-t*ux,j+0.5-sy-t*uy);
+        blend(i,j,[0,0,0],0.81*Math.min(1,rr+0.5-side));
+      }
+    }
+  }
+  for (const [x,y] of tips) {
+    const p = camera(x,y);
+    mark(p,p.scale*arrowR*1.1,[8,9,10]);
+  }
+  const steps = Math.max(24,scene.depth)*20;
+  for (let i = 0; i <= steps; i++) {
+    const t = i/steps, z = t*scene.depth;
+    rods.forEach(([dx,dy],n) => {
+      const x = tips[n][0]+dx*t, y = tips[n][1]+dy*t;
+      const center = camera(x,y,z);
+      mark(center,center.scale*arrowR,[22,24,26]);
+      if (t < 0.76 || t > 0.98) return;
+      // Two broad fins perpendicular to the shaft in the target plane.
+      const half = 1.7*Math.sin(Math.PI*(t-0.76)/0.22), len = Math.hypot(dx,dy);
+      for (let u = -half; u <= half; u += 0.07) {
+        mark(camera(x+u*dy/len,y-u*dx/len,z),center.scale*arrowR,vanes[n%3]);
+      }
+    });
+  }
 }
 
 let parityChecks = 0;
@@ -381,6 +423,254 @@ function compare(scene,degrees,light,label) {
   scenarios++;
 }
 
+function sweepCases() {
+  return [
+    { faceD:122,faceType:"single",arrowR:radius,depth:62,
+      tips:[[-8,-9],[4.2,6.9],[1.2,1.5],[-18,13],[24,-8],[-12,-23]],
+      rods:[null,[-3,6],[2,7],[5,7],[1,8],[-6,7]],
+      cast:[[-8,-9,24,-28],[4.2,6.9,24,-28],[24,-8,24,-28]] },
+    { faceD:40,faceType:"triple",arrowR:0.32,depth:48,neighbor:true,
+      tips:[[-4.3,-3.7],[2.4,2.6],[1.2,23.1],[3.7,-24.6]],
+      rods:[null,[-1,5],[2,-5],[-3,4]],cast:[] },
+    { faceD:60,faceType:"field",arrowR:0.31,depth:48,
+      tips:[[-5,-6],[4,2],[-13,9],[12.4,-8]],
+      rods:[null,[1,5],[2,6],[-1,8]],cast:[[-5,-6,12,-15]] },
+  ].map(scene => {
+    // At zero yaw the center of the first vane is on the sightline
+    // through the second contact. The shafts stay fixed throughout.
+    const t = 0.87;
+    const distance = 1250*(scene.neighbor ? 64 : scene.faceD)/((scene.neighbor ? 960 : 896)*0.84);
+    scene.rods[0] = scene.tips[1].map((v,k) => (v*(1-t*scene.depth/distance)-scene.tips[0][k])/t);
+    return scene;
+  });
+}
+
+function blur({width,height,data}) {
+  const out = new Uint8Array(data.length);
+  // Separable exposure blur. Each channel is integrated independently.
+  for (const [src,dst,n,step] of [[data,out,width,4],[out,new Uint8Array(data.length),height,width*4]]) {
+    const radius = 10;
+    for (let j = 0; j < width*height/n; j++) {
+      for (let k = 0; k < 4; k++) {
+        const base = (step === 4 ? j*width : j)*4+k;
+        const at = i => src[base+Math.min(n-1,Math.max(0,i))*step];
+        let sum = 0;
+        for (let i = -radius; i <= radius; i++) sum += at(i);
+        for (let i = 0; i < n; i++) {
+          dst[base+i*step] = sum/(2*radius+1);
+          sum += at(i+radius+1)-at(i-radius);
+        }
+      }
+    }
+    data = dst;
+  }
+  return { width,height,data };
+}
+
+function checkOcclusion(scene,{ image,camera },opts) {
+  const { width,height,data } = image;
+  const [x,y] = scene.tips[1], p = camera(x,y);
+  const cx = p.imgX*width, cy = p.imgY*height, r = p.scale*opts.arrowR*1.1;
+  let pixels = 0;
+  for (let j = Math.floor(cy-r); j <= cy+r; j++) {
+    for (let i = Math.floor(cx-r); i <= cx+r; i++) {
+      if (Math.hypot(i+0.5-cx,j+0.5-cy) > r) continue;
+      const k = (j*width+i)*4;
+      assert.ok(data[k+1] > data[k]*1.5 && data[k+2] < 60,"Contact must be covered by the green vane");
+      pixels++;
+    }
+  }
+  assert.ok(pixels > 0);
+  const still = scan.analyzeImage(image,opts);
+  assert.ok(still.ok && still.arrows.length);
+  assert.ok(!still.arrows.some(a => Math.hypot(a.gx-x,a.gy-y) < 1.3),"Hidden arrow found at zero yaw");
+}
+
+function multiView() {
+  let sharpnessMs = 0;
+  for (const scene of sweepCases()) {
+    const { faceD,faceType,arrowR,tips } = scene;
+    const opts = { faceD,faceType,arrowR,expectedArrows:tips.length };
+    const session = scan.createMultiViewSession(opts);
+    let best = null, left, front, progress, index = 0, blurry = 0;
+    for (let yaw = -20; yaw <= 20; yaw += 5) {
+      const fixture = photograph(scene,yaw,"sun");
+      const { image } = fixture;
+      if (yaw === -20) left = image;
+      if (yaw === 0) {
+        checkOcclusion(scene,fixture,opts);
+        front = image;
+      }
+      if (faceD === 122 && (yaw === -15 || yaw === 10)) {
+        const rejected = session.addFrame(blur(image));
+        assert.equal(rejected.frameIndex,index++);
+        assert.equal(rejected.accepted,false);
+        assert.equal(rejected.reason,"blurry");
+        assert.ok(rejected.sharpness.blurry && !rejected.isBest);
+        assert.equal(rejected.progress.framesBlurry,++blurry);
+        assert.deepEqual(rejected.fusedArrows,session.snapshot().arrows);
+      }
+      const t = performance.now();
+      for (let i = 0; i < 10; i++) scan.measureSharpness(image);
+      sharpnessMs = Math.max(sharpnessMs,(performance.now()-t)/10);
+      const r = session.addFrame(image);
+      assert.equal(r.frameIndex,index++);
+      assert.ok(r.accepted && !r.sharpness.blurry && r.calibration.confidence >= 0.35);
+      assert.equal(r.reason,null);
+      const quality = r.sharpness.score*r.calibration.confidence*Math.cos(r.calibration.obliqueDeg*Math.PI/180);
+      assert.equal(r.isBest,!best || quality > best.quality);
+      if (r.isBest) best = { quality,index:r.frameIndex,calibration:r.calibration };
+      progress = r.progress;
+      assert.equal(progress.framesTotal,index);
+      assert.equal(progress.framesAccepted,index-blurry);
+      assert.equal(progress.bestFrameIndex,best.index);
+      assert.ok(progress.ratio >= 0 && progress.ratio <= 1);
+      assert.equal(progress.ready,index-blurry >= 2 && (progress.sweepDeg >= 10 || index-blurry >= 4));
+      assert.deepEqual(r.fusedArrows,session.snapshot().arrows);
+      for (const a of r.frameArrows) parity(a,opts);
+    }
+    assert.ok(progress.ready && Math.abs(progress.sweepDeg-40) < 5);
+    assert.equal(progress.ratio,1);
+    const result = session.finalize();
+    const { calibration,arrows,multiView:m } = result;
+    assert.ok(result.ok && result.stats.ms > 0);
+    assert.deepEqual(calibration,best.calibration);
+    assert.equal(m.framesBlurry,blurry);
+    assert.equal(m.framesAccepted,9);
+    assert.equal(m.framesTotal,index);
+    assert.equal(m.occludedRecovered,arrows.filter(a => a.unoccluded).length);
+    assert.equal(arrows.length,tips.length,faceType+" arrow count");
+    const tolerance = faceD === 122 ? 0.5 : 0.25;
+    const errors = tips.map(([x,y],n) => {
+      const d = a => Math.hypot(a.gx-x,a.gy-y);
+      const matches = arrows.filter(a => d(a) < tolerance);
+      assert.equal(matches.length,1,faceType+" tip "+n);
+      const [a] = matches;
+      assert.ok(a.views >= 2 && a.views <= 9 && a.angleSpanDeg >= 6 && a.parallaxConfirmed);
+      if (n === 1) assert.ok(a.unoccluded && a.views < 9);
+      assert.ok(a.confidence > 0 && a.confidence <= 1);
+      const ref = scan.projectTargetToImage(a.gx,a.gy,best.calibration);
+      close(a.imgX,ref.imgX);
+      close(a.imgY,ref.imgY);
+      parity(a,opts);
+      const truth = hit(x,y,faceD,faceType,arrowR);
+      for (const key of ["s","X","spot"]) assert.equal(a[key],truth[key]);
+      assert.equal(a.lineCut,cut(x,y,faceD,faceType,arrowR));
+      return d(a);
+    });
+    // With just these views the hidden tip has a single observation.
+    // It must require the foreground corridor, and cannot claim triangulation.
+    const pair = scan.fuseMultiViewFrames([front,left],opts);
+    const [hx,hy] = tips[1];
+    const recovered = pair.arrows.find(a => Math.hypot(a.gx-hx,a.gy-hy) < tolerance);
+    assert.ok(recovered && recovered.unoccluded && recovered.views === 1 && !recovered.parallaxConfirmed);
+    parity(recovered,opts);
+    console.log("3D",faceType,faceD,arrows.length+"/"+tips.length,"0 FP, 0° hidden tip recovered,",
+      m.occludedRecovered,"unoccluded,",blurry,"blurry, max error",Math.max(...errors).toFixed(4),
+      "cm, sweep",m.sweepDeg.toFixed(1),"deg, best index",m.bestFrameIndex);
+    if (faceD === 122) workerProtocol(opts,front,left);
+  }
+  assert.ok(sharpnessMs < 3,"Sharpness exceeded 3 ms");
+  console.log("Sharpness peak batch average",sharpnessMs.toFixed(3),"ms");
+}
+
+function sweepControls() {
+  // A shaft-shaped print with a colored end fools the still detector.
+  // It stays on the paper at all three camera poses.
+  const scene = { ...cases[1],tips:[[-3.2,1.3]],rods:[[9,6]],depth:0,cast:[] };
+  const session = scan.createMultiViewSession(scene);
+  const images = [-20,0,20].map(yaw => photograph(scene,yaw,"sun").image);
+  for (const image of images) {
+    const r = session.addFrame(image);
+    assert.ok(r.accepted && r.frameArrows.length === 1);
+  }
+  const flat = session.finalize();
+  assert.ok(flat.ok && flat.multiView.sweepDeg > 10);
+  assert.equal(flat.arrows.length,0);
+  session.reset();
+  for (let i = 0; i < 4; i++) {
+    const { frameIndex,progress } = session.addFrame(images[0]);
+    assert.equal(frameIndex,i);
+    assert.equal(progress.sweepDeg,0);
+    assert.equal(progress.ratio,0);
+    assert.equal(progress.ready,i === 3);
+  }
+  const repeated = session.finalize();
+  assert.equal(repeated.arrows.length,1);
+  assert.equal(repeated.arrows[0].parallaxConfirmed,false);
+
+  // One visible spot is sufficient for manual review but the strip's
+  // automatic confidence is below the fusion threshold.
+  const strip = scan.createMultiViewSession(cases[2]);
+  const partial = photograph(cases[2],0,"sun").image;
+  partial.data.fill(255,partial.data.length/3);
+  const low = strip.addFrame(partial);
+  assert.ok(!low.accepted && low.calibration.confidence > 0 && low.calibration.confidence < 0.35);
+  assert.equal(low.reason,"no_target");
+  const data = new Uint8Array(128*128*4);
+  for (let p = 0; p < data.length; p += 4) data.fill(p%8 ? 255 : 40,p,p+4);
+  const missing = strip.addFrame({ width:128,height:128,data });
+  assert.equal(missing.reason,"no_target");
+  assert.equal(missing.progress.framesAccepted,0);
+  assert.equal(strip.snapshot().ok,false);
+  console.log("Sweep controls OK: flat mark suppressed, repeated view, low-confidence strip, no target");
+}
+
+function workerProtocol(opts,front,left) {
+  const messages = [], imports = [];
+  const self = { postMessage:message => messages.push(structuredClone(message)) };
+  const sandbox = vm.createContext({ self,performance,importScripts(...files) {
+    for (const file of files) {
+      imports.push(file);
+      vm.runInContext(fs.readFileSync(path.join(__dirname,"../scripts",file),"utf8"),sandbox,{ filename:file });
+    }
+  } });
+  vm.runInContext(fs.readFileSync(path.join(__dirname,"../scripts/43-target-scan-worker.js"),"utf8"),sandbox);
+  assert.deepEqual(imports,["./20-scoring.js","./43-target-scan-core.js"]);
+  let id = 0;
+  function noPixels(value) {
+    if (value && typeof value === "object") {
+      assert.ok(!ArrayBuffer.isView(value) && !(value instanceof ArrayBuffer));
+      Object.values(value).forEach(noPixels);
+    }
+  }
+  function send(cmd,params = {},ok = true) {
+    const input = { id:++id,cmd,...params };
+    const transfer = params.buffer ? [params.buffer] : [];
+    self.onmessage({ data:structuredClone(input,{ transfer }) });
+    if (params.buffer) assert.equal(params.buffer.byteLength,0);
+    assert.equal(messages.length,1);
+    const reply = messages.pop();
+    assert.equal(reply.id,id);
+    assert.equal(reply.ok,ok,reply.error);
+    noPixels(reply);
+    if (!ok) assert.ok(typeof reply.error === "string" && reply.error.length);
+    else if (cmd === "init" || cmd === "reset") assert.deepEqual(reply,{ id,ok:true });
+    return reply.result;
+  }
+  const bytes = ({width,height,data}) => ({width,height,buffer:data.slice().buffer});
+  send("finalize",{},false);
+  send("init",{ opts:{ ...opts,maxFrames:2 } });
+  send("frame",{ width:1,height:1,buffer:new ArrayBuffer(3) },false);
+  send("unknown",{},false);
+  assert.ok(send("frame",{ ...bytes(front),meta:{ multiPhoto:true } }).isBest);
+  const still = send("analyze",{ opts,...bytes(left) });
+  assert.deepEqual(still.arrows,structuredClone(scan.analyzeImage(left,opts).arrows));
+  const second = send("frame",bytes(left));
+  assert.equal(second.progress.ratio,1);
+  assert.equal(second.progress.framesAccepted,2);
+  assert.equal(send("frame",bytes(left)).accepted,false);
+  const result = send("finalize");
+  assert.deepEqual(result.arrows,structuredClone(scan.fuseMultiViewFrames([front,left],opts).arrows));
+  send("reset");
+  const empty = send("finalize");
+  assert.equal(empty.ok,false);
+  assert.equal(empty.multiView.framesTotal,0);
+  assert.equal(empty.multiView.bestFrameIndex,-1);
+  assert.deepEqual(empty.arrows,[]);
+  console.log("Worker protocol OK: init, transferable frame, finalize, reset, analyze, errors, no pixels returned");
+}
+
 geometry();
 console.log("face cm tilt light | max calibration cm | max tip cm (auto/manual) | min recall precision | pinhole FP | ms (auto/manual)");
 for (const scene of cases) {
@@ -417,3 +707,7 @@ negatives();
 partialAndCapped();
 console.log("check-target-scan OK:",scenarios,"auto/manual scenarios,",parityChecks,"exact scorer comparisons,",
   truthChecks,"matches against planted scores, peak",peakMs.toFixed(1),"ms");
+const singleChecks = parityChecks;
+multiView();
+sweepControls();
+console.log("Multi-view OK:",parityChecks-singleChecks,"exact scorer comparisons");

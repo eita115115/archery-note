@@ -323,14 +323,24 @@ const TargetScan = (() => {
     return { h, quality };
   }
 
-  function locate(photo, faceD, faceType) {
+  function locate(photo, faceD, faceType, recenter = false) {
     const triple = faceType === "triple";
     const bands = isFieldFace(faceType) ? [[1,GOLD,BLACK],[3,BLACK,WHITE]] :
       [[1,GOLD,RED],[2,RED,BLUE], ...(triple ? [[2.5,BLUE,WHITE]] : [[3,BLUE,BLACK],[4,BLACK,WHITE]])];
     const found = [];
     for (const seed of goldSeeds(photo)) {
       if (found.some(p => hypot(p.x-seed.x,p.y-seed.y) < p.r*1.5)) continue;
-      const spot = traceRings(photo, seed, bands);
+      let spot = traceRings(photo, seed, bands);
+      for (let pass = 0; spot && recenter && pass < 2; pass++) {
+        // A vane can split the gold disc and bias the seed towards one
+        // half. Retry from the trimmed bounds of its observed inner edge.
+        const inner = spot.samples.filter(p => p.radius === 1);
+        const center = axis => {
+          const values = inner.map(p => p[axis]).sort((a,b) => a-b);
+          return (values[2]+values[values.length-3])/2;
+        };
+        spot = traceRings(photo,{ x:center("x"),y:center("y"),r:spot.r },bands) || spot;
+      }
       if (spot) found.push(spot);
     }
     if (!found.length) return null;
@@ -375,7 +385,7 @@ const TargetScan = (() => {
         }
       }
     }
-    if (!fit) return null;
+    if (!fit) return bands.length === 2 && !recenter ? locate(photo,faceD,faceType,true) : null;
     const image = [photo.w/scale,0,-ox/scale, 0,photo.h/scale,-oy/scale, 0,0,1];
     const target = [goldCm,0,0, 0,-goldCm,y0, 0,0,1];
     const forward = inverse(product(target, product(fit.h,image)));
@@ -644,7 +654,7 @@ const TargetScan = (() => {
       (front.core > back.core ? front : back);
     if (tip.core < 0.9 || (colorCue < 5 && length < 21)) return null;
     const confidence = min(0.99, 0.24 + 0.34*contrast/length + min(0.36,colorCue/70) + tip.core*0.04);
-    return { x:tip.x, y:tip.y, confidence, length };
+    return { x:tip.x, y:tip.y, confidence, length, tail:tip === front ? line.hi : line.lo };
   }
 
   // Keep the whole frame for long shafts. A rectified crop can cut off the
@@ -1133,12 +1143,12 @@ const TargetScan = (() => {
       const point = lock || capCenter(map,line,tip);
       const confidence = min(0.97,0.25+min(0.3,line.weight/450)+
         (tail.border || tail.feathers >= 10 ? 0.13 : 0)+min(0.1,peers*0.05)+(lock ? 0.18 : 0));
-      hits.push({ ...point,confidence,length,width:line.width });
+      hits.push({ ...point,confidence,length,width:line.width, tail:barPoint(map,line,tail.t) });
     }
     return { hits,shadows };
   }
 
-  function detect(photo, view, calibration, opts, warnings) {
+  function detect(photo, view, calibration, opts, warnings, rays) {
     const { arrowR = DEFAULT_ARROW_R, expectedArrows, maxArrows } = opts;
     const cap = maxArrows || min((expectedArrows || 6)+3,12);
     const minSep = max(1.6*arrowR,0.7);
@@ -1149,10 +1159,11 @@ const TargetScan = (() => {
       warnings.push("low_contrast");
       if (view.seeds.length > view.w*view.h*0.1 && !candidates.length) return [];
     }
-    // Short, nearly end-on shafts can be too small to vote reliably.
-    // Don't let disconnected pieces of long shafts initiate a second pin.
-    if (!candidates.some(t => t.length >= max(60,15*t.width))) {
-      candidates.length = 0;
+    // A sweep can contain both long and foreshortened shafts. Keep both
+    // detectors there, preferring the fitted bar at a shared contact.
+    const hasLong = candidates.some(t => t.length >= max(60,15*t.width));
+    if (!hasLong || rays) {
+      if (!rays) candidates.length = 0;
       for (const start of fragments(view)) {
         const line = extend(view,start,radius);
         if (!line) continue;
@@ -1173,10 +1184,16 @@ const TargetScan = (() => {
           const u = x*s.dx+y*s.dy;
           return u >= s.lo && u <= s.hi && abs(x*s.dy-y*s.dx) < s.width;
         });
-        if (!onShadow) candidates.push({ ...p,confidence:tip.confidence,length:tip.length });
+        if (onShadow) continue;
+        const tail = projectTargetToImage((line.x+line.dx*tip.tail+0.5-view.w/2)/view.scale,
+          (view.h/2-line.y-line.dy*tip.tail-0.5)/view.scale,calibration);
+        candidates.push({ ...p,confidence:tip.confidence,length:tip.length,tail });
       }
     }
-    candidates.sort((a,b) => b.confidence-a.confidence || b.length-a.length);
+    candidates.sort((a,b) => {
+      if (rays && !!a.width !== !!b.width) return a.width ? -1 : 1;
+      return b.confidence-a.confidence || b.length-a.length;
+    });
     const arrows = [];
     for (const t of candidates) {
       if (t.imgX < 0 || t.imgX > 1 || t.imgY < 0 || t.imgY > 1) continue;
@@ -1186,24 +1203,29 @@ const TargetScan = (() => {
         warnings.push("crowded_group");
         break;
       }
+      if (rays) {
+        const shaft = shaftRay(view,calibration,hit,t,t.width ? t.width/map.scale : 2*arrowR);
+        if (!shaft) continue;
+        rays.push(shaft);
+      }
       arrows.push({ ...hit, id:arrows.length+1, confidence:t.confidence });
     }
     return arrows;
   }
 
-  function run(imageData, manual, opts) {
+  function run(imageData, manual, opts, rays) {
     const start = now();
     const { width = 0,height = 0 } = imageData || {};
     const { faceD,faceType } = opts;
     const photo = Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0 ?
       reduceImage(imageData,!manual) : null;
-    const found = photo && (manual || locate(photo,faceD,faceType));
+    const found = photo && (manual || locate(photo,faceD,faceType,!!rays && isFieldFace(faceType)));
     const ok = !!(found && found.ok && found.homography && found.invHomography);
     const calibration = ok ? { ...found, obliqueDeg:tilt(found.homography,photo.w,photo.h) } :
       fallback(faceD,faceType,width || 1,height || 1);
     const warnings = ok ? [] : ["target_not_found"];
     if (ok && calibration.obliqueDeg > 30) warnings.push("oblique_angle");
-    const arrows = ok ? detect(photo,signals(rectify(photo,calibration)),calibration,opts,warnings) : [];
+    const arrows = ok ? detect(photo,signals(rectify(photo,calibration)),calibration,opts,warnings,rays) : [];
     const stats = { ms:now()-start, width,height,workWidth:photo ? photo.w : 0,workHeight:photo ? photo.h : 0 };
     return { ok,calibration,arrows,warnings,stats };
   }
@@ -1216,6 +1238,279 @@ const TargetScan = (() => {
     return run(imageData,calibration || {},opts);
   }
 
+  // Sample at most 128 x 128 neighborhoods. Measure *local* curvature
+  // before decimation, otherwise aliasing of ring edges hides motion blur.
+  function measureSharpness(imageData) {
+    const { width:w, height:h, data } = imageData || {};
+    if (!data || !Number.isInteger(w) || !Number.isInteger(h) || data.length < w*h*4) {
+      return { score:0, blurry:true };
+    }
+    const step = max(1,Math.ceil(max(w,h)/128));
+    const dx = 4*max(1,round(max(w,h)/1100)), dy = w*dx;
+    const luma = i => (data[i]+2*data[i+1]+data[i+2])/4;
+    let energy = 0, count = 0;
+    for (let y = dx/4; y < h-dx/4; y += step) {
+      for (let x = dx/4; x < w-dx/4; x += step) {
+        const i = (w*y+x)*4;
+        const lap = 4*luma(i)-luma(i-dx)-luma(i+dx)-luma(i-dy)-luma(i+dy);
+        // Ignore sensor noise and limit the influence of isolated hot pixels.
+        const edge = min(200,max(0,abs(lap)-18));
+        energy += edge*edge;
+        count++;
+      }
+    }
+    const score = sqrt(energy/max(1,count));
+    return { score, blurry:score < 3 };
+  }
+
+  // Trace the colored widening after the dark ridge. Only keep the
+  // measured envelope, never the rectified crop or the input photograph.
+  function shaftRay(view,calibration,hit,candidate,widthCm) {
+    const { tail,confidence } = candidate;
+    const end = tail && projectImageToTarget(tail.imgX,tail.imgY,calibration);
+    if (!end) return null;
+    const { gx,gy } = hit, lengthCm = hypot(end.gx-gx,end.gy-gy);
+    if (lengthCm < widthCm*2) return null;
+    const ux = (end.gx-gx)/lengthCm, uy = (end.gy-gy)/lengthCm;
+    const line = { x:view.w/2+end.gx*view.scale-0.5, y:view.h/2-end.gy*view.scale-0.5, dx:ux,dy:-uy };
+    const radius = widthCm*view.scale/2;
+    let vaneEnd = 0, halfWidth = 0, rows = 0;
+    for (let i = -round(radius); i <= min(90,lengthCm*view.scale*0.55+6); i++) {
+      if (i-vaneEnd > 5) break;
+      let hits = 0, extent = 0;
+      const limit = min(26,round(3.6*view.scale));
+      for (let j = -limit; j <= limit; j++) {
+        if (sample(view,line,i,j,view.halo) > 0.55) {
+          hits++;
+          extent = max(extent,abs(j));
+        }
+      }
+      if (hits >= max(3,radius*1.6) && hits >= extent*0.9) {
+        vaneEnd = i;
+        halfWidth = max(halfWidth,extent);
+        rows++;
+      }
+    }
+    return { gx,gy,ux,uy,lengthCm,widthCm,confidence,
+      vaneLength:rows >= 3 ? vaneEnd/view.scale : 0, vaneRadius:rows >= 3 ? halfWidth/view.scale : 0 };
+  }
+
+  const degrees = 180/PI;
+  function viewpoint(calibration,rays) {
+    const { obliqueDeg,homography:h } = calibration;
+    const slope = hypot(h[6],h[7]);
+    const magnitude = slope ? obliqueDeg/slope : 0;
+    let x = 0, y = 0;
+    for (const ray of rays) {
+      const weight = ray.confidence*min(ray.lengthCm,20);
+      x += ray.ux*weight;
+      y += ray.uy*weight;
+    }
+    return { obliqueDeg, tiltX:h[6]*magnitude, tiltY:h[7]*magnitude,
+      azimuthRad:x || y ? Math.atan2(y,x) : null };
+  }
+
+  function coverage(a,b) {
+    const tiltDeg = hypot(a.tiltX-b.tiltX,a.tiltY-b.tiltY);
+    if (a.azimuthRad == null || b.azimuthRad == null) return tiltDeg;
+    const arc = acos(min(1,cos(a.azimuthRad-b.azimuthRad)))*degrees;
+    // An almost head-on arrow can swing by 180 degrees in a tiny step.
+    // Bound the influence of that cue by the observed perspective change.
+    return max(tiltDeg,min(arc/5,tiltDeg*1.4));
+  }
+
+  function separation(a,b) {
+    return hypot(a.gx-b.gx,a.gy-b.gy);
+  }
+
+  // Nearest-first assignment prevents two contacts in a tight group
+  // from counting twice toward one track in a single frame.
+  function clusterRays(frames,matchR) {
+    const tracks = [];
+    for (const frame of frames) {
+      const pairs = [];
+      for (const ray of frame.rays) {
+        for (const track of tracks) {
+          const d = separation(ray,track);
+          if (d <= matchR) pairs.push({ ray,track,d });
+        }
+      }
+      const assigned = new Set();
+      for (const { ray,track } of pairs.sort((a,b) => a.d-b.d)) {
+        if (assigned.has(ray) || track.seen.has(frame)) continue;
+        assigned.add(ray);
+        track.seen.add(frame);
+        track.rays.push(ray);
+        track.weight += ray.confidence;
+        track.gx += (ray.gx-track.gx)*ray.confidence/track.weight;
+        track.gy += (ray.gy-track.gy)*ray.confidence/track.weight;
+      }
+      for (const ray of frame.rays) {
+        if (!assigned.has(ray)) tracks.push({ gx:ray.gx,gy:ray.gy,weight:ray.confidence,
+          seen:new Set([frame]),rays:[ray] });
+      }
+    }
+    return tracks;
+  }
+
+  function angleSpan(rays) {
+    let dot = 1;
+    for (let i = 1; i < rays.length; i++) {
+      const a = rays[i];
+      for (let j = 0; j < i; j++) dot = min(dot,a.ux*rays[j].ux+a.uy*rays[j].uy);
+    }
+    return acos(max(-1,dot))*degrees;
+  }
+
+  // Huber IRLS on signed perpendicular distances to the projected shaft
+  // axes. A weak tip prior stabilizes the nearly parallel two-view case.
+  function pivot(track,tolerance) {
+    let { gx,gy } = track;
+    const prior = 0.012*track.weight;
+    for (let pass = 0; pass < 6; pass++) {
+      let xx = prior, xy = 0, yy = prior, x = prior*track.gx, y = prior*track.gy;
+      for (const r of track.rays) {
+        const nx = -r.uy, ny = r.ux, b = nx*r.gx+ny*r.gy;
+        const residual = abs(nx*gx+ny*gy-b);
+        const support = r.confidence*min(1,r.lengthCm/8)*tolerance/max(tolerance,separation(r,track));
+        const weight = support*tolerance/max(tolerance,residual);
+        xx += nx*nx*weight;
+        xy += nx*ny*weight;
+        yy += ny*ny*weight;
+        x += nx*b*weight;
+        y += ny*b*weight;
+      }
+      const det = xx*yy-xy*xy;
+      gx = (x*yy-y*xy)/det;
+      gy = (y*xx-x*xy)/det;
+    }
+    const inliers = track.rays.filter(r => abs((gx-r.gx)*r.uy-(gy-r.gy)*r.ux) <= tolerance*2 &&
+      (gx-r.gx)*r.ux+(gy-r.gy)*r.uy <= tolerance*3);
+    if (inliers.length < track.rays.length*0.65 || angleSpan(inliers) < 6 ||
+        separation(track,{gx,gy}) > tolerance*4) return null;
+    return { gx,gy };
+  }
+
+  function hiddenBy(point,r,matchR) {
+    const dx = point.gx-r.gx, dy = point.gy-r.gy;
+    const t = dx*r.ux+dy*r.uy;
+    if (t < matchR || t > r.lengthCm+r.vaneLength+r.widthCm) return false;
+    const width = t < r.lengthCm-r.widthCm ? r.widthCm/2 : max(r.vaneRadius,r.widthCm/2);
+    return abs(dx*r.uy-dy*r.ux) <= width+r.widthCm*0.5;
+  }
+
+  function mergeTracks(frames,best,sweepDeg,opts,full) {
+    const { faceD,faceType,arrowR,maxArrows,expectedArrows } = opts;
+    const matchR = max(2.2*arrowR,1.3), minSep = max(1.6*arrowR,0.7);
+    const candidates = [], supported = new Set(), tracks = [];
+    for (const track of clusterRays(frames,matchR)) {
+      const views = track.rays.length, angleSpanDeg = angleSpan(track.rays);
+      const rotating = views >= 2 && angleSpanDeg >= 6;
+      const refined = full && rotating && pivot(track,max(0.15,arrowR*0.6,faceD/500));
+      if (sweepDeg >= 10 && views >= 2 && !rotating) continue;
+      if (views >= 2) {
+        for (const ray of track.rays) supported.add(ray);
+      }
+      tracks.push({ track,views,angleSpanDeg,refined });
+    }
+    // Only a shaft with its own stationary contact can excuse a missing
+    // observation. Two unrelated fragments must not validate each other.
+    for (const { track,views,angleSpanDeg,refined } of tracks) {
+      const point = refined || track;
+      let occluded = 0;
+      for (const frame of frames) {
+        if (!track.seen.has(frame) && frame.rays.some(r => supported.has(r) && hiddenBy(point,r,matchR))) occluded++;
+      }
+      const visible = frames.length-occluded;
+      if (views < visible*0.35 || (views === 1 && visible > 1)) continue;
+      const projected = projectTargetToImage(point.gx,point.gy,best.calibration);
+      if (!projected || projected.imgX < 0 || projected.imgX > 1 || projected.imgY < 0 || projected.imgY > 1) continue;
+      const { gx,gy } = point;
+      const scored = hitFromGlobal(gx,gy,faceD,faceType,arrowR);
+      const lineCut = isLineCuttingFromGlobal(gx,gy,faceD,faceType,arrowR);
+      const confidence = min(0.99,track.weight/views*(0.5+0.5*views/visible)+(refined ? 0.15 : 0));
+      candidates.push({ ...projected,gx,gy,...scored,spot:scored.spot,lineCut,confidence,
+        views,angleSpanDeg,parallaxConfirmed:!!refined,unoccluded:occluded > 0 });
+    }
+    const arrows = [], warnings = best.warnings.slice();
+    const cap = maxArrows || min((expectedArrows || 6)+3,12);
+    for (const a of candidates.sort((a,b) => b.confidence-a.confidence || b.views-a.views)) {
+      if (arrows.some(p => separation(p,a) < minSep)) continue;
+      if (arrows.length >= cap) {
+        if (!warnings.includes("crowded_group")) warnings.push("crowded_group");
+        break;
+      }
+      arrows.push({ ...a,id:arrows.length+1 });
+    }
+    return { arrows,warnings };
+  }
+
+  function createMultiViewSession({ faceD,faceType,arrowR = DEFAULT_ARROW_R,expectedArrows,maxArrows,
+    maxFrames = 18,minSweepDeg = 14,multiPhoto = maxFrames <= 8 }) {
+    const opts = { faceD,faceType,arrowR,expectedArrows,maxArrows };
+    const frames = [];
+    let framesTotal = 0, framesBlurry = 0, sweepDeg = 0, best = null;
+
+    function result(full) {
+      const start = now();
+      const { arrows,warnings } = best ? mergeTracks(frames,best,sweepDeg,opts,full) :
+        { arrows:[], warnings:["target_not_found"] };
+      const multiView = { framesTotal,framesAccepted:frames.length,framesBlurry,sweepDeg,
+        bestFrameIndex:best ? best.index : -1,occludedRecovered:arrows.filter(a => a.unoccluded).length };
+      const output = { ok:!!best,calibration:best ? best.calibration : null,arrows,warnings,multiView };
+      if (full) output.stats = { ...best?.stats,ms:now()-start+frames.reduce((ms,f) => ms+f.stats.ms,0) };
+      return output;
+    }
+
+    function addFrame(imageData,meta = {}) {
+      const frameIndex = framesTotal++;
+      const sharpness = measureSharpness(imageData);
+      let reason = null, calibration = null, frameArrows = [];
+      if (frames.length >= maxFrames) reason = "max_frames";
+      else if (sharpness.blurry) {
+        framesBlurry++;
+        reason = "blurry";
+      } else {
+        const rays = [];
+        const res = run(imageData,null,opts,rays);
+        calibration = res.calibration;
+        if (!res.ok || calibration.confidence < 0.35) reason = "no_target";
+        else {
+          frameArrows = res.arrows;
+          const view = viewpoint(calibration,rays);
+          const quality = sharpness.score*calibration.confidence*cos(view.obliqueDeg/degrees);
+          const frame = { index:frameIndex,calibration,view,rays,frameArrows,sharpness,quality,
+            warnings:res.warnings,stats:res.stats };
+          for (const previous of frames) sweepDeg = max(sweepDeg,coverage(previous.view,view));
+          if (!best || quality > best.quality) best = frame;
+          frames.push(frame);
+        }
+      }
+      const { arrows:fusedArrows,multiView } = result(false);
+      // Photo imports supply a 2–8 frame cap. A live sweep has timestamps.
+      const photos = meta?.multiPhoto ?? (multiPhoto && meta?.t == null);
+      const ratio = min(1,frames.length/(photos ? 2 : 5),sweepDeg/(photos ? 8 : max(1,minSweepDeg)));
+      const ready = frames.length >= 2 && (sweepDeg >= 10 || frames.length >= 4);
+      return { accepted:!reason,reason,frameIndex,isBest:multiView.bestFrameIndex === frameIndex,
+        sharpness,calibration,frameArrows,fusedArrows,progress:{ ...multiView,ratio,ready } };
+    }
+
+    function reset() {
+      frames.length = 0;
+      framesTotal = framesBlurry = sweepDeg = 0;
+      best = null;
+    }
+
+    return { addFrame,snapshot:() => result(false),finalize:() => result(true),reset };
+  }
+
+  function fuseMultiViewFrames(frames,opts) {
+    const session = createMultiViewSession(opts);
+    for (const frame of frames) session.addFrame(frame);
+    return session.finalize();
+  }
+
   return Object.freeze({ defaultAnchorTargets, calibrateFromAnchors, projectTargetToImage,
-    projectImageToTarget, projectRingPoints, reprojectPoint, analyzeImage, rescanWithCalibration });
+    projectImageToTarget, projectRingPoints, reprojectPoint, analyzeImage, rescanWithCalibration,
+    measureSharpness, createMultiViewSession, fuseMultiViewFrames });
 })();
