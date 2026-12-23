@@ -1283,5 +1283,15 @@
     "owner": "codex",
     "acceptance": "写真・複数写真・短い動画・ライブ入力から矢を確認し、一括記入と取り消しができる。採点規則と既存の練習データを保つ。CI 成功後に main にマージし、GitHub Pages の v136 を確認する。",
     "evidence": "2026-12-23 PR #153（ae2021c）の CI 通過後に main へマージ（3d55143）。https://github.com/eita115115/archery-note/actions/runs/51272365214 の validate と deploy が成功。Pages の v136 と配布ファイル 29 件の一致を確認。check:scan 31 scenarios、Multi-view OK: 164 exact scorer comparisons。公開版の375px 幅でオフラインの合成動画を読み取り、再読み込み後に10点と9点を確認。画面は docs/screenshots/target-scan-v136/。実機での精度は未確認。"
+  },
+  {
+    "id": "AN-109",
+    "task": "記録中に「屋外」の右の写真ボタンから点数の読み取りを開けるようにし、修正版 v137 を公開する",
+    "status": "in-progress",
+    "passes": false,
+    "dependencies": ["AN-108"],
+    "owner": "codex",
+    "acceptance": "記録を再開した後と高さが小さい画面でもタップで写真の読み取りを開ける。起動時に読み取り用ファイルの取得に失敗しても再試行でき、入力済みの矢が残る。CI 通過後に main にマージし GitHub Pages の v137 を確認する。",
+    "evidence": "2026-12-23 v136 で読み取り画面の未取得による無反応と、568×320 での操作欄、1024×600 での取り消し通知の重なりを再現。修正 71f9ee2 のタッチ操作7件が Chromium と WebKit で成功。check:all、lint、format:check 成功。Chrome でソース版と配布版の E2E 各541件成功。公開前。"
   }
 ]
