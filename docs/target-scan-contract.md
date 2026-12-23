@@ -214,6 +214,7 @@ Preserve ALL existing single-photo, review, commit, and undo behavior and ALL ex
 - **Multi-Photo & Short Video File Inputs (always reachable in `scan-source`, even without camera permission):**
   - `scan-file-input`: add `multiple` (`<input type="file" accept="image/*" multiple data-testid="scan-file-input">`). 1 file uses the existing single-photo path; `2–8` files run automatic multi-view parallax fusion using the sharpest accepted photo as the review backdrop.
   - `動画から読み取る` (`<input type="file" accept="video/*" data-testid="scan-video-input">`): decodes `8–12` evenly spaced frames offline via hidden `<video muted playsinline>` + `<canvas>`, runs multi-view parallax fusion, and revokes the object URL / clears video immediately.
+  - Selecting a video shows `scan-video-progress`. While the app is hidden, stop decoding and release the worker and object URL. Keep the selected file only in the open sheet so returning resumes the read from the start without reopening the camera. Release the file on review, failure or close. A failed read keeps the file buttons available for another attempt.
 - **Review Multi-View Summary (`data-testid="scan-multiview-note"`):**
   - Displayed calmly on the review panel when multi-view fusion ran (e.g., `6視点から統合` or `6視点から統合・隠れていた 1本を補完`), strictly `tools/check-voice.js` compliant.
 - **Strict Resource Cleanup:** terminate Worker, stop `MediaStream` tracks, cancel sweep timer/RAF, revoke all photo/video object URLs, zero out all canvases, and drop buffers on close, commit, and retake.

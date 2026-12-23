@@ -788,6 +788,149 @@ test("short video decodes multiple views and records the two arrow scores", asyn
   expect(errors).toEqual([]);
 });
 
+test.describe("saved target video picker", () => {
+  test.use({ hasTouch: true });
+
+  for (const timing of [
+    "hidden before selection",
+    "hidden after selection",
+    "visible with only the file list",
+  ]) {
+    test(`returning from the picker keeps the movie when ${timing}`, async ({ page }) => {
+      const errors = await openActive(page, { cur: [{ s: 7, x: 15, y: 0 }] });
+      await page.evaluate(() => {
+        globalThis.cameraRequests = 0;
+        Object.defineProperty(globalThis.navigator, "mediaDevices", {
+          value: {
+            async getUserMedia() {
+              if (++globalThis.cameraRequests === 1) return new Promise(() => {});
+              throw new globalThis.DOMException("camera unavailable", "NotAllowedError");
+            },
+          },
+        });
+        globalThis.setHidden = (hidden) => {
+          Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+          Object.defineProperty(document, "visibilityState", {
+            configurable: true,
+            value: hidden ? "hidden" : "visible",
+          });
+          document.dispatchEvent(new globalThis.Event("visibilitychange"));
+        };
+      });
+      const original = await page.evaluate(() => db.active.cur);
+      await page.getByTestId("super-scan").tap();
+      const [chooser] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        page.getByTestId("scan-video-input").tap(),
+      ]);
+      await page.evaluate((when) => {
+        if (when === "hidden after selection") {
+          document
+            .querySelector('input[accept="video/*"]')
+            .addEventListener("change", () => globalThis.setHidden(true));
+        } else {
+          globalThis.setHidden(true);
+          if (when === "visible with only the file list") {
+            for (const event of ["input", "change"]) {
+              document.addEventListener(event, (e) => e.stopImmediatePropagation(), true);
+            }
+          }
+        }
+      }, timing);
+      await chooser.setFiles("tests/fixtures/target-sweep.webm");
+      await page.evaluate(() => globalThis.setHidden(false));
+      await expect(page.getByTestId("scan-review")).toBeVisible({ timeout: 15000 });
+      await expect(page.getByTestId("scan-multiview-note")).toContainText("視点から統合");
+      await expect(page.locator(".scanClip")).toHaveCount(0);
+      expect(await page.evaluate(() => globalThis.cameraRequests)).toBe(1);
+      expect(await page.evaluate(() => db.active.cur)).toEqual(original);
+      await page.getByTestId("scan-commit").tap();
+      expect(
+        await page.evaluate(() => db.active.cur.map((a) => a.s).sort((a, b) => b - a)),
+      ).toEqual([10, 9, 7]);
+      expect(errors).toEqual([]);
+    });
+  }
+
+  test("an input without change starts once, shows progress and can be cancelled", async ({
+    page,
+  }) => {
+    const errors = await openActive(page);
+    await page.evaluate(() => {
+      const create = URL.createObjectURL.bind(URL),
+        revoke = URL.revokeObjectURL.bind(URL);
+      globalThis.clips = [];
+      globalThis.freed = [];
+      URL.createObjectURL = (file) => {
+        const url = create(file);
+        globalThis.clips.push(url);
+        return url;
+      };
+      URL.revokeObjectURL = (url) => {
+        globalThis.freed.push(url);
+        return revoke(url);
+      };
+      document.addEventListener("change", (e) => e.stopImmediatePropagation(), true);
+    });
+    await page.getByTestId("super-scan").tap();
+    // Keep the worker busy until the reader is explicitly closed.
+    await page.route("**/43-target-scan-worker.js", (route) =>
+      route.fulfill({ body: "/* idle */", contentType: "application/javascript" }),
+    );
+    await page.getByTestId("scan-video-input").setInputFiles("tests/fixtures/target-sweep.webm");
+    await expect(page.getByTestId("scan-video-progress")).toBeVisible();
+    await expect(page.getByTestId("scan-source")).toBeHidden();
+    await page.getByTestId("scan-close").tap();
+    await expect(page.getByTestId("target-scan-sheet")).toHaveCount(0);
+    const urls = await page.evaluate(() => [globalThis.clips, globalThis.freed]);
+    expect(urls[0]).toHaveLength(1);
+    expect(urls[1]).toEqual(urls[0]);
+    expect(await page.evaluate(() => db.active.cur)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  test("a bad clip explains how to retry and the next video can be read", async ({ page }) => {
+    const errors = await openActive(page);
+    await page.getByTestId("super-scan").tap();
+    const input = page.getByTestId("scan-video-input");
+    await input.setInputFiles({
+      name: "broken.mov",
+      mimeType: "video/quicktime",
+      buffer: Buffer.from("broken"),
+    });
+    await expect(page.locator("#scanMsg")).toContainText("MP4");
+    await expect(page.locator(".scanClip")).toHaveCount(0);
+    await expect(input).toHaveValue("");
+    await input.setInputFiles("tests/fixtures/target-sweep.webm");
+    await expect(page.getByTestId("scan-review")).toBeVisible({ timeout: 15000 });
+    await page.getByTestId("scan-close").tap();
+    expect(await page.evaluate(() => db.active.cur)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  test("the same video can be chosen twice when autoplay is disabled", async ({ page }) => {
+    const errors = await openActive(page);
+    await page.evaluate(() => {
+      globalThis.HTMLMediaElement.prototype.play = async () => {
+        throw new globalThis.DOMException("tap required", "NotAllowedError");
+      };
+    });
+    await page.getByTestId("super-scan").tap();
+    for (const action of ["scan-retake", "scan-close"]) {
+      const [chooser] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        page.getByTestId("scan-video-input").tap(),
+      ]);
+      await chooser.setFiles("tests/fixtures/target-sweep.webm");
+      await expect(page.getByTestId("scan-review")).toBeVisible({ timeout: 15000 });
+      await expect(page.getByTestId("scan-multiview-note")).toContainText("視点から統合");
+      await page.getByTestId(action).tap();
+    }
+    expect(await page.evaluate(() => db.active.cur)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+});
+
 test("live moving scan HUD and capture-mode switcher work with mocked camera stream", async ({
   page,
 }) => {

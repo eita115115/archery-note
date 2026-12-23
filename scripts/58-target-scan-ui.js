@@ -72,7 +72,7 @@ const TargetScanUI = (() => {
       stage: "source", token: {}, stream: null, urls: new Set(), closed: false,
       image: null, cal: null, anchors: [], good: null, rings: [], arrows: [], labels: [], seq: 0,
       sel: null, mode: "arrows", codes: [], note: "", busy: false, drag: null, raf: 0, loupeTimer: 0, fileMsg: "", warnHtml: "",
-      capture: core("createMultiViewSession") ? "sweep" : "still", sweep: null, job: null, multi: null, extra: [],
+      capture: core("createMultiViewSession") ? "sweep" : "still", sweep: null, job: null, videoFile: null, multi: null, extra: [],
     };
     const ovl = (S.ovl = document.createElement("div"));
     ovl.className = "ovl scanOvl";
@@ -104,6 +104,11 @@ const TargetScanUI = (() => {
           <label class="btn sec scanPick"><span>動画から読み取る</span><input type="file" accept="video/*" data-testid="scan-video-input" aria-label="保存してある短い動画を選ぶ"></label>
         </div>
         <p class="basis scanBasis">的の正面から、輪の全体が入るように撮ると読み取りやすくなります。角度を変えた写真を 8枚まで選ぶか、的の前を左右に動きながら撮った短い動画を選ぶと、重なった矢も探せます。写真と動画はこの端末の中だけで読み取り、保存しません。</p>
+      </section>
+      <section class="scanImport" data-testid="scan-video-progress" aria-label="動画の読み取り" hidden>
+        <p id="scanImportMsg" role="status"></p>
+        <progress aria-label="動画の読み取りの進み具合"></progress>
+        <p class="basis">読み取った矢は、次の画面で確かめてから記入できます。</p>
       </section>
       <section class="scanReview" data-testid="scan-review" aria-label="読み取った矢の確認" hidden>
         <div class="scanStageBox" id="scanBox">
@@ -143,14 +148,18 @@ const TargetScanUI = (() => {
     q("#scanShutter").onclick = () => shoot(S);
     q("#scanSweep").onclick = () => tapSweep(S);
     ovl.querySelectorAll("[data-capture]").forEach((b) => (b.onclick = () => setCapture(S, b.dataset.capture)));
+    const videoInput = q('.scanPick input[accept="video/*"]');
+    S.stopPicking = bindVideoInput(videoInput, (file) => {
+      if (!S.closed && S.stage === "source") readVideo(S, file);
+    });
     ovl.querySelectorAll('input[type="file"]').forEach((input) => {
       input.disabled = !ready;
+      if (input === videoInput) return;
       input.onchange = () => {
         const files = [...(input.files || [])];
         input.value = "";
         if (!files.length) return;
-        if (input.accept === "video/*") readVideo(S, files[0]);
-        else if (files.length > 1) readFiles(S, files);
+        if (files.length > 1) readFiles(S, files);
         else readFile(S, files[0]);
       };
     });
@@ -160,13 +169,21 @@ const TargetScanUI = (() => {
     /* 裏へ回ったらカメラを止める。戻ったら、使えていたときだけ始め直す（断られたあとに許可を聞き直さない） */
     let resume = false;
     S.onHide = () => {
+      /* 端末の選択画面が閉じる前後に裏へ回っても、選んだ動画はこの画面の中で引き継ぐ。
+         裏では動画・計算を止め、戻ったらカメラを開かずに動画から読み直す。 */
+      if (S.stage === "video") {
+        resume = false;
+        if (document.hidden) stopJob(S);
+        else if (!S.job && S.videoFile) readVideo(S, S.videoFile);
+        return;
+      }
       if (document.visibilityState === "hidden") {
         resume = S.stage === "source" && q("#scanCam").dataset.state !== "off";
-        /* 動画や何枚かの写真を読み取っている途中なら、それも止める（確かめている途中の写真は残す） */
+        /* 何枚かの写真を読み取っている途中なら、それも止める（確かめている途中の写真は残す） */
         const cut = !!S.job;
         if (resume || cut) stopCamera(S);
         if (cut) q("#scanMsg").textContent = S.fileMsg = "画面を離れたので、読み取りを止めました。もう一度選んでください。";
-      } else if (resume && S.stage === "source" && !S.stream && !S.urls.size) startCamera(S);
+      } else if (resume && S.stage === "source" && !S.stream && !S.urls.size && !S.job && !videoInput.files.length) startCamera(S);
     };
     document.addEventListener("visibilitychange", S.onHide);
     /* 画面がほかの処理で外されたときも、カメラと写真を残さない */
@@ -212,6 +229,8 @@ const TargetScanUI = (() => {
   function teardown(S) {
     if (S.closed) return;
     S.closed = true;
+    S.stopPicking();
+    S.videoFile = null;
     stopCamera(S);
     dropPhoto(S);
     document.removeEventListener("visibilitychange", S.onHide);
@@ -232,7 +251,9 @@ const TargetScanUI = (() => {
     S.stage = stage;
     S.sheet.dataset.stage = stage;
     const review = stage === "review";
-    S.q(".scanSource").hidden = review;
+    if (stage !== "video") S.videoFile = null;
+    S.q(".scanSource").hidden = stage !== "source";
+    S.q(".scanImport").hidden = stage !== "video";
     S.q(".scanReview").hidden = !review;
     S.q("#scanRetake").hidden = !review;
     S.q("#scanCommit").hidden = !review;
@@ -248,6 +269,7 @@ const TargetScanUI = (() => {
     if (!S.fileMsg) S.q("#scanMsg").textContent = text;
   }
   async function startCamera(S) {
+    if (S.closed || S.stage !== "source" || S.job) return;
     if (!S.ready) {
       camState(S, "off", "読み取りの部品を読み込めませんでした。記録はそのまま残っています。アプリを開き直すと使えることがあります。");
       return;
@@ -363,6 +385,7 @@ const TargetScanUI = (() => {
   const newFrames = () => ({ engine: null, pend: null, best: null, small: null, cal: null, index: -1, seen: 0, accepted: 0, progress: {}, dead: false, release: null });
   function dropFrames(F) {
     F.dead = true;
+    if (F.cancelWait) F.cancelWait();
     if (F.engine) F.engine.close();
     if (F.release) F.release();
     [F.pend, F.best, F.small].forEach((c) => c && (c.width = c.height = 0));
@@ -695,15 +718,17 @@ const TargetScanUI = (() => {
     if (F) dropFrames(F);
   }
   /* el の出来事を待つ。開けなかったときと、待っても来ないときは false */
-  function until(el, name, ms) {
+  function until(F, el, name, ms) {
     return new Promise((resolve) => {
       const end = (ok) => {
         clearTimeout(timer);
         el.removeEventListener(name, yes);
         el.removeEventListener("error", no);
+        F.cancelWait = null;
         resolve(ok);
       };
       const yes = () => end(true), no = () => end(false), timer = setTimeout(no, ms);
+      F.cancelWait = no;
       el.addEventListener(name, yes);
       el.addEventListener("error", no);
     });
@@ -720,8 +745,9 @@ const TargetScanUI = (() => {
           img.src = "";
           URL.revokeObjectURL(url);
         };
+        const loaded = until(F, img, "load", 15000);
         img.src = url;
-        const ok = await until(img, "load", 15000);
+        const ok = await loaded;
         return ok && img.naturalWidth ? { el: img, w: img.naturalWidth, h: img.naturalHeight, close: F.release } : null;
       },
       start: "写真を開いています。",
@@ -733,13 +759,19 @@ const TargetScanUI = (() => {
     });
   }
   function readVideo(S, file) {
-    let v = null, length = 0;
+    let v = null, length = 0, frameId = null;
+    const cancelFrame = () => {
+      if (frameId != null && v.cancelVideoFrameCallback) v.cancelVideoFrameCallback(frameId);
+      frameId = null;
+    };
     return runJob(S, {
+      video: file,
       open: async (F) => {
         const url = URL.createObjectURL(file);
         v = document.createElement("video");
         F.release = () => {
           F.release = null;
+          cancelFrame();
           v.pause();
           v.removeAttribute("src");
           v.load();
@@ -747,37 +779,42 @@ const TargetScanUI = (() => {
           URL.revokeObjectURL(url);
         };
         v.className = "scanClip";
-        v.muted = v.playsInline = true;
+        v.defaultMuted = v.muted = v.playsInline = true;
         v.preload = "auto";
         v.tabIndex = -1;
         v.setAttribute("aria-hidden", "true");
-        S.q(".scanSource").append(v);
+        S.q(".scanImport").append(v);
+        const metadata = until(F, v, "loadedmetadata", 12000);
         v.src = url;
-        if (!(await until(v, "loadedmetadata", 12000)) || F.dead) return 0;
-        /* iPhone は一度再生しないと、止めた場面を描けない */
+        v.load();
+        if (!(await metadata) || F.dead) return 0;
+        /* 止めた場面を描くため、消音で再生を試す。自動再生を断られても時刻を指定して読み取れる。 */
         await Promise.race([Promise.resolve(v.play()).catch(() => {}), rest(1500)]);
+        if (F.dead) return 0;
         v.pause();
         length = v.duration;
-        if (!Number.isFinite(length)) {
+        if (!Number.isFinite(length) || length <= 0) {
           /* 長さの書かれていない動画は、終わりまで進めて長さを知る */
-          const ended = until(v, "seeked", 5000);
+          const ended = until(F, v, "seeked", 5000);
           v.currentTime = 1e7;
           await ended;
-          length = Number.isFinite(v.duration) ? v.duration : v.currentTime;
+          if (F.dead) return 0;
+          length = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : v.currentTime;
         }
         return length > 0 && length < 1e7 ? lim(Math.round(length * 2), 8, 12) : 0;
       },
       grab: async (F, i, n) => {
-        const seeked = until(v, "seeked", 5000);
-        const drawn = typeof v.requestVideoFrameCallback === "function" ? new Promise((resolve) => v.requestVideoFrameCallback(resolve)) : null;
+        const seeked = until(F, v, "seeked", 5000);
+        const drawn = typeof v.requestVideoFrameCallback === "function" ? new Promise((resolve) => { frameId = v.requestVideoFrameCallback(resolve); }) : null;
         v.currentTime = (length * (i + 0.5)) / n;
         const ok = await seeked;
         if (ok && drawn) await Promise.race([drawn, rest(120)]);
-        return ok && v.videoWidth ? { el: v, w: v.videoWidth, h: v.videoHeight } : null;
+        cancelFrame();
+        return ok && v.videoWidth && v.videoHeight && v.readyState >= 2 ? { el: v, w: v.videoWidth, h: v.videoHeight } : null;
       },
       start: "動画を開いています。",
       say: (i, n) => `動画を読み取っています（${i}/${n}）。`,
-      fail: "この動画は開けませんでした。別の動画か、写真を選んでください。",
+      fail: "この動画は読み取れませんでした。MP4（H.264）で保存し直した動画か、写真を選んでください。",
       extra: [],
       few: "動画の角度を合わせられなかったので、1枚の場面から読み取りました。",
       part: null,
@@ -787,22 +824,40 @@ const TargetScanUI = (() => {
     const cam = S.q("#scanCam").dataset.state;
     stopCamera(S);
     S.fileToken = {};
+    const meter = work.video && S.q(".scanImport progress");
+    if (work.video) {
+      S.videoFile = work.video;
+      showStage(S, "video");
+      S.q("#scanImportMsg").textContent = work.start;
+      meter.removeAttribute("value");
+      if (document.hidden) return;
+    }
     const F = (S.job = newFrames()), alive = () => S.job === F && !S.closed;
-    const say = (text) => (S.q("#scanMsg").textContent = S.fileMsg = text);
+    const say = (text) => {
+      if (S.stage === "video") S.q("#scanImportMsg").textContent = text;
+      else S.q("#scanMsg").textContent = S.fileMsg = text;
+    };
     if (cam !== "off") camState(S, "wait", "");
     say(work.start);
     let r = null, total = 0;
     const feed = async (local) => {
       await openEngine(F, fuseOptions(S, total), local);
+      let missed = 0;
       for (let i = 0; i < total && alive(); i++) {
         say(work.say(i + 1, total));
+        if (meter) { meter.max = total; meter.value = i; }
         const shot = await work.grab(F, i, total);
         if (!alive()) return;
         if (!shot) {
-          if (F.release && !work.part) continue; /* 動画は開いたまま、次の場面へ進む */
+          if (work.video) {
+            /* 開けない動画で全場面の待ち時間を重ねない。読めた場面があればその分を使う。 */
+            if (++missed >= 2) break;
+            continue;
+          }
           if (F.release) F.release();
           continue;
         }
+        missed = 0;
         let image = null;
         try {
           image = snapFrame(F, shot.el, 0, 0, shot.w, shot.h);
@@ -819,7 +874,10 @@ const TargetScanUI = (() => {
         if (!alive()) return;
         keepFrame(F, got || { accepted: false });
       }
-      if (alive()) r = await F.engine.finalize();
+      if (alive()) {
+        if (meter) meter.value = total;
+        r = await F.engine.finalize();
+      }
     };
     try {
       total = await work.open(F);
@@ -847,8 +905,12 @@ const TargetScanUI = (() => {
       if (takePhoto(S, F.best, 0, 0, F.best.width, F.best.height, fused, extra)) return;
     }
     stopJob(S);
+    if (work.video) {
+      showStage(S, "source");
+      camState(S, "off", "");
+    }
     say(work.fail);
-    if (cam !== "off") startCamera(S);
+    if (!work.video && cam !== "off") startCamera(S);
   }
 
   /* ---------- 読み取り ---------- */
