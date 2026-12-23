@@ -71,7 +71,7 @@ const TargetScanUI = (() => {
       s, ready, arr: activeEditArr(s), face: { faceD: s.faceD, faceType: s.faceType, arrowR: arrowRadius(s) },
       stage: "source", token: {}, stream: null, urls: new Set(), closed: false,
       image: null, cal: null, anchors: [], good: null, rings: [], arrows: [], labels: [], seq: 0,
-      sel: null, mode: "arrows", codes: [], note: "", busy: false, touched: false, drag: null, raf: 0, loupeTimer: 0, fileMsg: "", warnHtml: "",
+      sel: null, mode: "arrows", codes: [], note: "", busy: false, drag: null, raf: 0, loupeTimer: 0, fileMsg: "", warnHtml: "",
       capture: core("createMultiViewSession") ? "sweep" : "still", sweep: null, job: null, multi: null, extra: [],
     };
     const ovl = (S.ovl = document.createElement("div"));
@@ -135,6 +135,7 @@ const TargetScanUI = (() => {
     const q = (S.q = (sel) => ovl.querySelector(sel));
     S.sheet = q(".scanSheet");
     q("#scanEnd").textContent = endLabel(s);
+    /* 広い画面では「写真」の2度押しが背景に届く。閉じる操作は「やめる」と共通のつまみ・Esc に限る。 */
     openModal(ovl, { escapeTarget: "#scanClose" });
     q("#scanClose").onclick = () => shut(S);
     q("#scanRetake").onclick = () => retake(S);
@@ -156,12 +157,6 @@ const TargetScanUI = (() => {
     ovl.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => setMode(S, b.dataset.mode)));
     bindStage(S);
     bindChips(S);
-    /* 背景のタップで閉じる。手で直した後は、押し間違いで消えないよう「やめる」だけで閉じる */
-    let onBack = false;
-    ovl.addEventListener("pointerdown", (e) => (onBack = e.target === ovl));
-    ovl.addEventListener("click", (e) => {
-      if (onBack && e.target === ovl && !S.touched) shut(S);
-    });
     /* 裏へ回ったらカメラを止める。戻ったら、使えていたときだけ始め直す（断られたあとに許可を聞き直さない） */
     let resume = false;
     S.onHide = () => {
@@ -208,7 +203,7 @@ const TargetScanUI = (() => {
     clearTimeout(S.loupeTimer);
     Object.assign(S, {
       image: null, cal: null, good: null, anchors: [], rings: [], arrows: [], labels: [], codes: [],
-      sel: null, drag: null, raf: 0, note: "", busy: false, touched: false,
+      sel: null, drag: null, raf: 0, note: "", busy: false,
       multi: null, extra: [],
     });
     S.q("#scanLoupe").hidden = true;
@@ -1184,7 +1179,6 @@ const TargetScanUI = (() => {
       if (D.kind === "new" && !D.out && typeof D.pin.s === "number") {
         S.arrows.push({ ...D.pin, id: ++S.seq });
         S.sel = S.seq;
-        S.touched = true;
         nativePulse("light");
       } else if (D.kind === "anchor") settleAnchors(S);
       endDrag(S);
@@ -1252,14 +1246,12 @@ const TargetScanUI = (() => {
     a.imgY = lim(y, 0, 1);
     a.confidence = 1; /* 人が置いた位置 */
     a.manual = true;
-    S.touched = true;
     rescore(S, a);
   }
   function moveAnchor(S, i, x, y) {
     S.anchors[i] = { imgX: lim(x, -0.5, 1.5), imgY: lim(y, -0.5, 1.5) };
     const cal = calibrate(S, S.anchors);
     if (S.drag) S.drag.bad = !cal;
-    S.touched = true;
     S.note = "";
     if (!cal) return;
     S.cal = cal;
@@ -1279,7 +1271,6 @@ const TargetScanUI = (() => {
       if (i < 0) return;
       S.arrows.splice(i, 1);
       if (S.sel === id) S.sel = null;
-      S.touched = true;
       nativePulse("light");
       paint(S);
       const next = S.arrows[Math.min(i, S.arrows.length - 1)];

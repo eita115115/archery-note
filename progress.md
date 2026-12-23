@@ -6,8 +6,8 @@
 
 - AN-109（2026-12-23）v137 公開準備。記録中の「屋外」の右の「写真」を押しても開かない問題に対応した。
   - scripts/55-super-ui.js で起動時に取得できなかった読み取り用ファイルを再取得。通信が戻るまで記録に戻れる。style.css と style.min.css で狭い画面にも「写真」を表示し、高さの足りない横画面で下の操作欄が重ならないようにした。採点と保存の処理は変更していない。
-  - tests/e2e/target-scan.spec.js にタッチ操作の検査を7件追加。WebKit と Chromium の両方で成功。375px 幅の変更前後と、横画面での下の操作欄と取り消し通知の比較は docs/screenshots/record-photo-v137/ に保存。実機での再現条件は未確認。
-  - Node 22 の check:all、lint、format:check が成功。Chrome でソース版と配布版の E2E 各541件が成功。次は CI 通過後に main へマージし、GitHub Pages の v137 でタップと読み取りを確認する。
+  - scripts/58-target-scan-ui.js で写真ボタンの2度押しによる意図しない終了を修正。「やめる」、つまみ、Esc で閉じられる。tests/e2e/target-scan.spec.js に加えた9件は WebKit と Chromium の両方で成功した。375px 幅、横画面、ダブルクリックの比較は docs/screenshots/record-photo-v137/ に保存。報告端末での再現条件は未確認。
+  - PR #154 の初版は Node 22 の check:all、lint、format:check と Chrome のソース版・配布版 E2E 各541件が成功。追加修正後の配布版で写真関連16件が成功。次は最新の CI 通過後に main へマージし、GitHub Pages の v137 でタップと読み取りを確認する。
 
 - AN-108（2026-12-23）v136 公開済み。記録、対戦、分析、射型、ノート、弓具の画面を更新し、写真・動画・ライブ映像から点数をまとめて入れる機能を追加。変更内容は CHANGELOG.md、実装と制約は docs/target-scan-contract.md、375px 幅の変更前後と確認画面は docs/screenshots/target-scan-v136/ を参照。
   - 低解像度の動画で同じ矢を重複して数える例と、旧形式の控えを保存し直すと復元前の件数表示が変わる例を修正。採点規則と練習データのスキーマは従来どおり。

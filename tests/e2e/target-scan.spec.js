@@ -276,8 +276,38 @@ async function uploadScanPng(page, buffer, name = "target.png") {
   await expect(page.locator("#scanBusy")).toBeHidden({ timeout: 10000 });
 }
 
+test("double-clicking the recording photo button leaves one scanner open", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const errors = await openActive(page);
+  const photo = page.getByTestId("super-scan");
+  await photo.dblclick();
+  await expect(page.getByTestId("target-scan-sheet")).toHaveCount(1);
+  await expect(page.getByTestId("scan-file-input")).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("target-scan-sheet")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test.describe("recording photo button", () => {
   test.use({ hasTouch: true, isMobile: true });
+
+  test("a second tap at the same spot on a landscape tablet keeps the scanner open", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    const errors = await openActive(page);
+    const button = await page.getByTestId("super-scan").boundingBox();
+    const tap = () =>
+      page.touchscreen.tap(button.x + button.width / 2, button.y + button.height / 2);
+    await tap();
+    const sheet = page.getByTestId("target-scan-sheet");
+    await expect(sheet).toBeVisible();
+    await tap();
+    await expect(sheet).toHaveCount(1);
+    await sheet.locator(".modalSwipeHandle").tap();
+    await expect(sheet).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
 
   test("tap after placing an arrow and resuming can select a photo even without camera access", async ({
     page,
@@ -317,16 +347,27 @@ test.describe("recording photo button", () => {
   test("short landscape screen keeps the whole photo button above the action bar", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 568, height: 320 });
     const errors = await openActive(page);
     const photo = page.getByTestId("super-scan");
-    const box = await photo.boundingBox();
-    // Tap the actual screen position without Playwright scrolling a covered button into view.
-    expect(box.y + box.height).toBeLessThanOrEqual(
-      (await page.getByTestId("active-action-dock").boundingBox()).y,
-    );
-    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-    await expect(page.getByTestId("target-scan-sheet")).toBeVisible();
+    for (const [width, height, bottom] of [
+      [568, 320, 0],
+      [667, 331, 21],
+      [844, 340, 21],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(
+        (px) => document.documentElement.style.setProperty("--safe-b", px + "px"),
+        bottom,
+      );
+      const box = await photo.boundingBox();
+      // Tap the actual screen position without Playwright scrolling a covered button into view.
+      expect(box.y + box.height).toBeLessThanOrEqual(
+        (await page.getByTestId("active-action-dock").boundingBox()).y,
+      );
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(page.getByTestId("target-scan-sheet")).toBeVisible();
+      await page.getByTestId("scan-close").tap();
+    }
     expect(errors).toEqual([]);
   });
 
