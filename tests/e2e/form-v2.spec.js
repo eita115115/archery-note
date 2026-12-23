@@ -1290,6 +1290,17 @@ for (const theme of ["light", "dark"]) {
     await check("home (no v2 record)");
     const stream = formV2Stream();
     await installFormV2Stub(page, stream, { pauseAt: 1500 });
+    // The synthetic pose clock can finish before the real encoder emits its first chunk.
+    await page.evaluate(() => {
+      globalThis.MediaRecorder = class extends globalThis.MediaRecorder {
+        constructor(...args) {
+          super(...args);
+          this.addEventListener("dataavailable", (event) => {
+            if (event.data.size) globalThis.__fv2.videoReady = true;
+          });
+        }
+      };
+    });
     await page.locator("#formStart").click();
     await expect(page.getByTestId("form-v2-begin")).toBeEnabled();
     await page.locator('[data-seg="video"] [data-val="on"]').click(); // 動画も残す（あとで「動画で確かめる」を見る）
@@ -1303,6 +1314,7 @@ for (const theme of ["light", "dark"]) {
     await page.waitForFunction(() => globalThis.__fv2.i >= 1500);
     await expect(page.locator("#fv2Num")).toHaveText("3");
     await check("capture");
+    await page.waitForFunction(() => globalThis.__fv2.videoReady);
     /* 主ボタンは、送らなくても見える */
     const finish = await page.getByTestId("form-v2-finish").boundingBox();
     expect(finish.y + finish.height).toBeLessThanOrEqual(640);

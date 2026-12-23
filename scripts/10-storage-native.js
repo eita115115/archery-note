@@ -2,15 +2,19 @@
 /* Archery Note: storage, native bridge, exports, rounds */
 /* ============ storage ============ */
 const KEY="archeryNote.v1";
+const ACTIVE_KEY="archeryNote.active.v1";
 const SNAP_KEY="archeryNote.snapshots.v1";
+const SNAP_SLOTS=["archeryNote.snap.0","archeryNote.snap.1","archeryNote.snap.2"];
 const SCHEMA_VER=5; /* v5: customRounds 追加のみ。migration 不要（配列補完のみ） */
-const APP_VER=135;
+const APP_VER=136;
 const TRASH_LIMIT=50;
 const IMPORT_LIMITS={sessions:10000,setups:100,sightMarks:5000,formAnalyses:1000,customRounds:100,notes:10000};
 const STORAGE_ADAPTER_VER="storage-adapter v32";
 const ENGINE_VER="RK4-3D JS core v32";
+let DB_REV=0;
+let lastWriteTs=0;
 let db = load();
-function blankDb(){ return {schema:SCHEMA_VER,setups:[],sightMarks:[],sessions:[],trash:[],formAnalyses:[],customRounds:[],notes:[],settings:{eyeSight:850,theme:"dark",fieldMode:false,lensSide:"right",lastInputMode:"target",lastBackupAt:null,activeGuideSeen:false,onboardingSeen:false,launchCount:0,featureHints:{gearSetup:false,analysis:false,sightAdjust:false,formTracking:false,addToHome:false,practiceDays:false},gamification:{enabled:false,practiceDays:null,goals:{dailyArrows:36,weeklySessions:3,monthlyArrows:300},backfilledAt:null}},gamification:{badges:[]},active:null}; }
+function blankDb(){ return {schema:SCHEMA_VER,setups:[],sightMarks:[],sessions:[],trash:[],formAnalyses:[],customRounds:[],notes:[],settings:{eyeSight:850,theme:"dark",fieldMode:false,ghostOverlay:false,quickWind:null,lensSide:"right",lastInputMode:"target",lastBackupAt:null,activeGuideSeen:false,onboardingSeen:false,launchCount:0,featureHints:{gearSetup:false,analysis:false,sightAdjust:false,formTracking:false,addToHome:false,practiceDays:false},gamification:{enabled:false,practiceDays:null,goals:{dailyArrows:36,weeklySessions:3,monthlyArrows:300},backfilledAt:null}},gamification:{badges:[]},active:null}; }
 /* 矢データの非破壊サニタイズ: 数値文字列 "1.2" は数値へ置換、変換できない値は矢を消さずそのまま残す（既存データ保全） */
 function arrowNumberOrKeep(v){
   if(typeof v==="number") return v;
@@ -104,6 +108,8 @@ function normalizeDb(d){
   /* 射場モード（3.3 AAAトグル）: 既存データ・破損インポートでも型を boolean に強制する。
      SCHEMA_VER は据え置き（他の featureHints/onboardingSeen 等と同じキー単位補完） */
   if(typeof out.settings.fieldMode!=="boolean") out.settings.fieldMode=false;
+  if(typeof out.settings.ghostOverlay!=="boolean") out.settings.ghostOverlay=false;
+  if(!out.settings.quickWind || typeof out.settings.quickWind!=="object" || Array.isArray(out.settings.quickWind)) out.settings.quickWind=null;
   /* ルーペの固定位置（右/左）。既存データ・破損インポートでも "right" に補完 */
   if(out.settings.lensSide!=="left"&&out.settings.lensSide!=="right") out.settings.lensSide="right";
   /* 入力方法（的面に打つ / 点数だけ）の前回値。既存データ・破損インポートでは "target" に補完 */
@@ -190,8 +196,7 @@ function validateImportData(d){
 }
 function storageUsage(){
   try{
-    const raw=storageGetItem(KEY), snap=storageGetItem(SNAP_KEY);
-    const bytes=(raw?raw.length*2:0)+(snap?snap.length*2:0);
+    const bytes=[KEY,ACTIVE_KEY,SNAP_KEY,...SNAP_SLOTS].reduce((sum,k)=>sum+(storageGetItem(k)||"").length*2,0);
     return {bytes,mb:+(bytes/1048576).toFixed(2)};
   }catch(e){ return {bytes:0,mb:0}; }
 }
@@ -239,10 +244,34 @@ function summaryStorageNoticeHtml(){
     <button type="button" class="btn sec" id="sumBackupSettings">バックアップ設定を開く</button>
   </aside>`;
 }
+function storageJson(key){
+  try{ return JSON.parse(storageGetItem(key)); }catch(_){ return null; }
+}
+function validWriteTime(ts){
+  return Number.isSafeInteger(ts) && ts>0 && ts<=8640000000000000;
+}
+function activePayload(raw){
+  if(!raw || !Number.isSafeInteger(raw.rev) || raw.rev<0 || raw.rev>=Number.MAX_SAFE_INTEGER || !validWriteTime(raw.ts)) return null;
+  const a=raw.active;
+  if(a===null) return raw;
+  const validArrow=v=>v && typeof v==="object" && !Array.isArray(v);
+  if(!a || !a.id || !Array.isArray(a.cur) || !a.cur.every(validArrow) ||
+     !Array.isArray(a.ends) || !a.ends.every(e=>Array.isArray(e) && e.every(validArrow))) return null;
+  return raw;
+}
 function load(){
-  /* sessions キー欠落でも setups 等を持つ正当なデータは normalizeDb が補完して保持する */
-  try{ const d=JSON.parse(storageGetItem(KEY)); if(d && typeof d==="object" && !Array.isArray(d)) return normalizeDb(d); }catch(e){}
-  return blankDb();
+  /* 片方の JSON が壊れていても、もう片方と既存の保存内容には触れない。 */
+  const src=storageJson(KEY), d=src && typeof src==="object" && !Array.isArray(src)?src:{};
+  const updated=typeof d.updatedAt==="string"?Date.parse(d.updatedAt):d.updatedAt;
+  const mainTs=validWriteTime(updated)?updated:validWriteTime(d.ts)?d.ts:0;
+  const rev=Number.isSafeInteger(d.rev) && d.rev<Number.MAX_SAFE_INTEGER?d.rev:0;
+  const fast=activePayload(storageJson(ACTIVE_KEY));
+  const newer=fast && (fast.ts>mainTs || (fast.ts===mainTs && fast.rev>rev));
+  if(newer) d.active=fast.active;
+  DB_REV=Math.max(DB_REV,rev,newer?fast.rev:0);
+  lastWriteTs=Math.max(lastWriteTs,mainTs,newer?fast.ts:0);
+  if(!src && !newer) return blankDb();
+  try{ return normalizeDb(d); }catch(_){ return blankDb(); }
 }
 function dataCounts(d=db){
   return {sessions:(d.sessions||[]).length,setups:(d.setups||[]).length,marks:(d.sightMarks||[]).length,notes:(d.notes||[]).length};
@@ -271,6 +300,17 @@ function storageSetItem(key,value){
   }catch(e){}
   if(typeof localStorage==="undefined") return false;
   try{ localStorage.setItem(key,value); return true; }catch(e){ return false; }
+}
+function storageRemoveItem(key){
+  const driver=storageBridge();
+  try{
+    if(driver && typeof driver.removeItem==="function") return driver.removeItem(key)!==false;
+    if(!driver && typeof localStorage!=="undefined" && typeof localStorage.removeItem==="function"){
+      localStorage.removeItem(key);
+      return true;
+    }
+    return storageSetItem(key,"");
+  }catch(_){ return false; }
 }
 function storageDriverProfile(){
   const bridge=storageBridge();
@@ -408,8 +448,69 @@ function hashText(s){
   for(let i=0;i<s.length;i++){ h^=s.charCodeAt(i); h=Math.imul(h,16777619); }
   return (h>>>0).toString(36);
 }
-function readSnapshots(){
-  try{ const a=JSON.parse(storageGetItem(SNAP_KEY)); return Array.isArray(a)?a:[]; }catch(e){ return []; }
+/* 旧キーは新しい順の目次。従来どおり 4 世代を守るため、3 枠に収まらない 1 件は
+   旧形式のまま目次内に残す。時刻が同じでも目次順が優先。書き込み中断時は各枠単独でも読める。 */
+function snapshotStore(){
+  const rows=storageJson(SNAP_KEY);
+  const slots=SNAP_SLOTS.map(storageJson);
+  const snaps=[], slotOf=new Map();
+  function append(s,slot){
+    if(!s || !s.data || typeof s.data!=="object" || snaps.includes(s)) return;
+    if(s.hash && snaps.some(x=>x.hash===s.hash && x.ts===s.ts)) return;
+    if(!s.counts) s.counts=dataCounts(s.data);
+    snaps.push(s);
+    if(slot!=null) slotOf.set(s,slot);
+  }
+  for(const row of Array.isArray(rows)?rows:[]){
+    if(row && Number.isInteger(row.slot) && !row.data){
+      append(slots[row.slot],row.slot);
+    }else append(row);
+  }
+  slots.forEach(append);
+  snaps.sort((a,b)=>(b.ts||0)-(a.ts||0));
+  return {snaps,slotOf,slots};
+}
+function readSnapshots(){ return snapshotStore().snaps; }
+
+/* 変更のない枠は書き直さない。どこかで容量を超えたら、変更した枠を元に戻す。 */
+function storeSnapshots(snaps,store){
+  const slots=Array(SNAP_SLOTS.length).fill(null);
+  for(const s of snaps.slice(0,slots.length)){
+    if(store.slotOf.has(s)) slots[store.slotOf.get(s)]=s;
+  }
+  const index=snaps.map((s,i)=>{
+    if(i>=slots.length) return s;
+    const slot=store.slotOf.has(s)?store.slotOf.get(s):slots.indexOf(null);
+    slots[slot]=s;
+    return {slot};
+  });
+  const changes=[];
+  slots.forEach((s,i)=>{
+    if(s===store.slots[i]) return;
+    const key=SNAP_SLOTS[i], before=storageGetItem(key);
+    // 同じ件数を再計算できるときだけ省略する。旧形式の控えの表示は保つ。
+    const counts=s && JSON.stringify(s.counts)!==JSON.stringify(dataCounts(s.data))?s.counts:undefined;
+    changes.push({key,before,after:s?JSON.stringify({...s,counts}):null});
+  });
+  // 先に小さくなる枠から書く。旧形式の目次は移行が完了するまで上書きしない。
+  const growth=c=>(c.after||"").length-(c.before||"").length;
+  changes.sort((a,b)=>growth(a)-growth(b));
+  changes.push({key:SNAP_KEY,before:storageGetItem(SNAP_KEY),after:JSON.stringify(index)});
+  const done=[];
+  for(const c of changes){
+    if(c.before===c.after) continue;
+    if(c.after==null?storageRemoveItem(c.key):storageSetItem(c.key,c.after)){
+      done.push(c);
+      continue;
+    }
+    for(const prev of done.reverse()){
+      if(prev.before==null) storageRemoveItem(prev.key);
+      else storageSetItem(prev.key,prev.before);
+    }
+    // 旧形式と別枠を同時に置く空きがなければ、旧形式のまま更新。次に空きができたときに移す。
+    return !store.slots.some(Boolean) && c.key!==SNAP_KEY && storageSetItem(SNAP_KEY,JSON.stringify(snaps));
+  }
+  return true;
 }
 /* 控えの日時。端末の言語設定に左右されない書き方にする（例: 2026/11/12 9:00） */
 function snapshotWhenText(s){
@@ -442,8 +543,7 @@ function cancelIdleTask(job){
    このロジックは常に「最新」と「最古」の両端を（i の走査範囲が 1..length-2 のため）暗黙に保護し、
    間引き後は必ずちょうど maxGenerations 件に収まる（取りこぼしなし。指数的な時間分散の理想形には
    達しないケースもあるが、単純カットより悪化することはない）。
-   縮退リトライループ（storageSetItem 失敗時に末尾から pop する下のループ）はこの間引き後の配列に
-   対してそのまま動作し、ロジック自体は変更していない。 */
+   容量が足りなければ、このあと直前の控えを守りながら古いものから外す。 */
 const SNAP_MAX_GENERATIONS=4;
 /* 読み込み・復元は、直前の状態の控え（reason が -before で終わる）と、置き換えたあとの控えを続けて作る。
    この 2 つは時刻がいちばん近い組になるので、上の決まりのままだと、残すと約束した直前の控えのほうが外れていた
@@ -483,17 +583,19 @@ function writeSafetySnapshot(reason="auto", force=false, rawOverride=null){
        復元・読み込み・削除の前の控え（force）は、これまでどおり毎回試す */
     if(!force && _snapFailTs && now-_snapFailTs<30*60*1000) return false;
     const raw=rawOverride||JSON.stringify(db), h=hashText(raw);
-    const current=readSnapshots();
+    const store=snapshotStore(), current=store.snaps;
     let snaps=current.filter(s=>s&&s.hash!==h);
     const latest=current[0];
     if(!force && latest && latest.hash===h){ _lastSnapTs=latest.ts||now; return true; }
     if(!force && latest && now-(latest.ts||0)<30*60*1000){ _lastSnapTs=latest.ts||now; return true; }
-    snaps.unshift({ts:now,reason,hash:h,counts:dataCounts(db),data:JSON.parse(raw)});
+    const data=JSON.parse(raw);
+    snaps.unshift({ts:now,reason,hash:h,counts:dataCounts(data),data});
     snaps=thinSnapshots(snaps,SNAP_MAX_GENERATIONS);
-    for(;;){
-      if(storageSetItem(SNAP_KEY,JSON.stringify(snaps))) break;
-      if(snaps.length<=1) throw new Error("snapshot storage full");
-      snaps.pop();
+    while(!storeSnapshots(snaps,store)){
+      let drop=snaps.length-1;
+      while(drop>0 && isBeforeSnapshot(snaps[drop]) && now-snaps[drop].ts<SNAP_BEFORE_PAIR_MS) drop--;
+      if(drop<1) throw new Error("snapshot storage full");
+      snaps.splice(drop,1);
     }
     _lastSnapTs=now; _snapFailTs=0;
     return true;
@@ -520,9 +622,7 @@ function scheduleSafetySnapshot(reason, raw, force){
     flushSafetySnapshot();
   },1800);
 }
-/* メモリ上のみのDB世代カウンタ。db変異（save/scheduleSave）ごとに増やし、セッション統計キャッシュの無効化に使う（保存はしない） */
-let DB_REV=0;
-/* 高頻度の記録操作（的タップ・ナッジ・理由タグ・矢番号入力）は scheduleSave() でデバウンス書き込みにする。
+/* 記録中の矢だけなら saveActiveFast()。ほかの高頻度の操作は scheduleSave() でデバウンス書き込みにする。
  * db 全体の JSON.stringify + 書き込みは記録が増えると1回数十msになるため（docs 実測: 300セッションで約50ms/iPhone相当）。
  * データ損失の窓: アイドル600ms（SAVE_DEBOUNCE_MS）、連続入力中でも最大3秒（SAVE_MAX_WAIT_MS）で途中書き込みする。
  * 通常の離脱は pagehide / visibilitychange(hidden) / beforeunload と更新リロード（freshReload）前の
@@ -530,7 +630,7 @@ let DB_REV=0;
  * インポート・復元・削除・セッション終了などの重要操作は従来どおり save() で即時同期書き込み。 */
 const SAVE_DEBOUNCE_MS=600;
 const SAVE_MAX_WAIT_MS=3000;
-let pendingSaveTimer=null, pendingSaveOpts=null, pendingSaveSince=0;
+let pendingSaveTimer=null, pendingSaveOpts=null, pendingSaveSince=0, activeDirty=false;
 /* 本体が書けないときは、控え（安全スナップショット）を古い世代から 1 つずつ外して空きを作り、本体を書き直す。
    控えは本体の写しを数世代ぶん同じ保存先に持つので、記録が増えると本体より先に空きを使い切る。空きが尽きると、
    それ以後の保存がすべて失敗していた（控えを減らすのは控えを書くときだけで、本体が書けないときは減らさなかった。
@@ -538,47 +638,80 @@ let pendingSaveTimer=null, pendingSaveOpts=null, pendingSaveSince=0;
    控えを全部外しても書けなかったとき（空き不足ではない失敗など）は、外した控えを元に戻す（安全のための控えを無駄に消さない）。
    読み込み・復元の直前に作った控え（1 分以内の -before）は外さない。外すと、置き換える前のデータがどこにも残らない。
    それでも入らないときは保存できなかったことにして、置き換えをやめる（呼ぶ側で端末のデータに戻す） */
-function writeMainAfterFreeingSnapshots(raw){
-  const before=storageGetItem(SNAP_KEY);
-  const snaps=readSnapshots(), now=Date.now();
-  const keep=(s)=>isBeforeSnapshot(s) && now-(s.ts||0)<SNAP_BEFORE_PAIR_MS;
-  let freed=false;
+function writeMainAfterFreeingSnapshots(raw,key=KEY){
+  const now=Date.now(), before=storageGetItem(SNAP_KEY);
+  const {snaps,slotOf}=snapshotStore(), removed=[];
+  // 空きがないときは、残す世代を動かさない（旧形式の移行も行わない）。
   for(let i=snaps.length-1;i>=0;i--){
-    if(keep(snaps[i])) continue;
+    if(isBeforeSnapshot(snaps[i]) && now-snaps[i].ts<SNAP_BEFORE_PAIR_MS) continue;
+    const slot=slotOf.get(snaps[i]);
+    if(slot!=null){
+      const k=SNAP_SLOTS[slot], value=storageGetItem(k);
+      if(!storageRemoveItem(k)) continue;
+      removed.push([k,value]);
+    }
     snaps.splice(i,1);
-    freed=true;
-    storageSetItem(SNAP_KEY, JSON.stringify(snaps));
-    if(storageSetItem(KEY, raw)) return true;
+    const index=snaps.map(s=>slotOf.has(s)?{slot:slotOf.get(s)}:s);
+    if(index.length) storageSetItem(SNAP_KEY,JSON.stringify(index));
+    else storageRemoveItem(SNAP_KEY);
+    if(storageSetItem(key,raw)) return true;
   }
-  if(freed && before!=null) storageSetItem(SNAP_KEY, before);
+  if(before==null) storageRemoveItem(SNAP_KEY);
+  else if(storageGetItem(SNAP_KEY)!==before) storageSetItem(SNAP_KEY,before);
+  for(const [k,value] of removed) storageSetItem(k,value);
   return false;
 }
-function writeDbNow(o){
-  db.schema=SCHEMA_VER; db.updatedAt=new Date().toISOString();
+function reportStorageFailure(e){
+  console.error(e);
+  try{ toast("保存できませんでした。端末の空きが足りません。設定 > データ でバックアップを書き出してください",6000); }catch(_){}
+  return false;
+}
+/* 記録中は履歴を走査せずに即時保存。設定等の保留中の全体保存は取り消さない。 */
+function saveActiveFast(reason){
+  DB_REV++;
   try{
-    const raw=JSON.stringify(db);
+    const ts=Math.max(lastWriteTs,Date.now());
+    const payload={rev:DB_REV,ts,active:db.active};
+    if(!activePayload(payload)) throw new Error("invalid active payload");
+    const raw=JSON.stringify(payload);
+    if(!storageSetItem(ACTIVE_KEY,raw) && !writeMainAfterFreeingSnapshots(raw,ACTIVE_KEY)){
+      throw new Error("active storage write failed: "+(reason||"record"));
+    }
+    lastWriteTs=ts;
+    activeDirty=true;
+    return true;
+  }catch(e){ return reportStorageFailure(e); }
+}
+function writeDbNow(o){
+  try{
+    // 本体の世代を先に確定。別キーの削除に失敗しても古い記録は復活しない。
+    const ts=Math.max(lastWriteTs,Date.now()), updatedAt=new Date(ts).toISOString();
+    const raw=JSON.stringify({...db,schema:SCHEMA_VER,rev:DB_REV,updatedAt});
     if(!storageSetItem(KEY, raw) && !writeMainAfterFreeingSnapshots(raw)) throw new Error("storage write failed");
+    Object.assign(db,{schema:SCHEMA_VER,rev:DB_REV,updatedAt});
+    lastWriteTs=ts;
+    storageRemoveItem(ACTIVE_KEY);
+    activeDirty=false;
     scheduleSafetySnapshot(o.reason||"auto", raw, !!o.forceSnapshot);
     return true;
-  }catch(e){
-    console.error(e);
-    try{ toast("保存できませんでした。端末の空きが足りません。設定 > データ でバックアップを書き出してください",6000); }catch(_){}
-    return false;
-  }
+  }catch(e){ return reportStorageFailure(e); }
 }
-function hasPendingSave(){ return pendingSaveTimer!=null; }
+function hasPendingSave(){ return pendingSaveTimer!=null || activeDirty; }
 /* 保留中のデバウンス書き込みを書かずに捨てる（ほかの画面が新しい内容を保存したとき。90-init.js） */
 function discardPendingSave(){
   if(pendingSaveTimer!=null) clearTimeout(pendingSaveTimer);
-  pendingSaveTimer=null; pendingSaveOpts=null; pendingSaveSince=0;
+  pendingSaveTimer=null; pendingSaveOpts=null; pendingSaveSince=0; activeDirty=false;
 }
 function flushPendingSave(){
-  if(pendingSaveTimer==null) return;
-  clearTimeout(pendingSaveTimer);
-  pendingSaveTimer=null;
-  pendingSaveSince=0;
-  const o=pendingSaveOpts||{};
+  if(pendingSaveTimer==null && !activeDirty) return;
+  if(pendingSaveTimer!=null){
+    clearTimeout(pendingSaveTimer);
+    pendingSaveTimer=null;
+    pendingSaveSince=0;
+  }
+  const o=pendingSaveOpts||{reason:"active-flush"};
   pendingSaveOpts=null;
+  activeDirty=false;
   writeDbNow(o);
 }
 function scheduleSave(opts){
