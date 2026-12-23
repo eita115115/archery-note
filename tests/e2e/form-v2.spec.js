@@ -754,6 +754,138 @@ async function watchObjectUrls(page) {
 const liveUrls = (page) =>
   page.evaluate(() => globalThis.__urls.made.filter((u) => !globalThis.__urls.revoked.includes(u)));
 
+test.describe("saved form video picker", () => {
+  test.use({ hasTouch: true, viewport: { width: 375, height: 812 } });
+
+  async function choose(page) {
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.getByTestId("form-v2-replay").tap(),
+    ]);
+    return chooser;
+  }
+
+  test("a cancelled selection can be reopened and an input without change starts exactly one reading", async ({
+    page,
+  }) => {
+    const errors = await openFormTab(page, formDb());
+    await installFormV2Stub(page, formV2Stream());
+    await watchObjectUrls(page);
+    const cancel = await choose(page);
+    await cancel.element().dispatchEvent("cancel");
+    await expect(screen(page)).toHaveCount(0);
+    const picker = await choose(page);
+    await page.evaluate(() => render());
+    expect(await picker.element().evaluate((el) => el.isConnected)).toBe(true);
+    await page.evaluate(() => {
+      globalThis.document.addEventListener("change", (e) => e.stopImmediatePropagation(), true);
+    });
+    await picker.setFiles("tests/fixtures/target-sweep.webm");
+    await expect(page.getByTestId("form-v2-show")).toBeVisible({ timeout: 15000 });
+    await expect(screen(page)).toHaveCount(1);
+    expect(await page.evaluate(() => globalThis.__fv2.poseLoads)).toBe(1);
+    expect(await page.evaluate(() => globalThis.__fv2.gumCalls)).toBe(0);
+    expect(await liveUrls(page)).toHaveLength(1);
+    await page.getByTestId("form-v2-show").tap();
+    await expect(page.getByTestId("form-v2-shots")).toHaveText("6射");
+    await page.getByTestId("form-v2-discard").tap();
+    await page.locator("#acOk").tap();
+    expect(await liveUrls(page)).toEqual([]);
+    expect((await stored(page)).formAnalyses).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  test("choosing while hidden waits for the return and starts once without asking for the camera", async ({
+    page,
+  }) => {
+    const errors = await openFormTab(page, formDb());
+    await installFormV2Stub(page, formV2Stream());
+    const picker = await choose(page);
+    await page.evaluate(() => {
+      const doc = globalThis.document;
+      globalThis.setHidden = (value) => {
+        Object.defineProperty(doc, "hidden", { configurable: true, value });
+        Object.defineProperty(doc, "visibilityState", {
+          configurable: true,
+          value: value ? "hidden" : "visible",
+        });
+        doc.dispatchEvent(new globalThis.Event("visibilitychange"));
+      };
+      globalThis.setHidden(true);
+    });
+    await picker.setFiles("tests/fixtures/target-sweep.webm");
+    await expect(screen(page)).toHaveAttribute("data-stage", "reading");
+    expect(await page.evaluate(() => globalThis.__fv2.poseLoads)).toBe(0);
+    await page.evaluate(() => {
+      globalThis.setHidden(false);
+      globalThis.dispatchEvent(new globalThis.Event("focus"));
+    });
+    await expect(page.getByTestId("form-v2-show")).toBeVisible({ timeout: 15000 });
+    expect(await page.evaluate(() => globalThis.__fv2.poseLoads)).toBe(1);
+    expect(await page.evaluate(() => globalThis.__fv2.gumCalls)).toBe(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("blocked autoplay offers a tap to start the same video", async ({ page }) => {
+    const errors = await openFormTab(page, formDb());
+    await installFormV2Stub(page, formV2Stream());
+    await watchObjectUrls(page);
+    await page.evaluate(() => {
+      const proto = globalThis.HTMLMediaElement.prototype;
+      const play = proto.play;
+      proto.play = function () {
+        proto.play = play;
+        return Promise.reject(new globalThis.DOMException("tap required", "NotAllowedError"));
+      };
+    });
+    const picker = await choose(page);
+    await picker.setFiles("tests/fixtures/target-sweep.webm");
+    const start = page.getByTestId("form-v2-read-start");
+    await expect(start).toBeVisible();
+    expect(await page.evaluate(() => globalThis.__fv2.detects)).toBe(0);
+    const urls = await liveUrls(page);
+    expect(urls).toHaveLength(1);
+    await start.tap();
+    await expect(page.getByTestId("form-v2-show")).toBeVisible({ timeout: 15000 });
+    expect(await liveUrls(page)).toEqual(urls);
+    expect(await page.evaluate(() => globalThis.__fv2.gumCalls)).toBe(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("a focus-only return picks up the same file again and closing cancels pending work", async ({
+    page,
+  }) => {
+    const errors = await openFormTab(page, formDb());
+    await watchObjectUrls(page);
+    await page.evaluate(() => {
+      globalThis.modelRequests = 0;
+      globalThis.loadFormPose = () => {
+        globalThis.modelRequests++;
+        return new Promise((resolve) => {
+          globalThis.finishLoad = resolve;
+        });
+      };
+      for (const event of ["input", "change"]) {
+        globalThis.document.addEventListener(event, (e) => e.stopImmediatePropagation(), true);
+      }
+    });
+    for (const attempt of [1, 2]) {
+      const picker = await choose(page);
+      await picker.setFiles("tests/fixtures/target-sweep.webm");
+      await page.evaluate(() => globalThis.dispatchEvent(new globalThis.Event("focus")));
+      await expect(screen(page)).toHaveAttribute("data-stage", "reading");
+      expect(await page.evaluate(() => globalThis.modelRequests)).toBe(attempt);
+      expect(await liveUrls(page)).toHaveLength(1);
+      await page.getByTestId("form-v2-back").tap();
+      await page.evaluate(() => globalThis.finishLoad({}));
+      await expect(screen(page)).toHaveCount(0);
+      expect(await liveUrls(page)).toEqual([]);
+      expect(await picker.element().evaluate((el) => el.files.length)).toBe(0);
+    }
+    expect(errors).toEqual([]);
+  });
+});
+
 for (const debug of [true, false]) {
   test(`no screen reaches the earlier capture (verification setting ${debug ? "on" : "off"})`, async ({
     page,

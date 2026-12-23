@@ -504,6 +504,7 @@ function formV2Close(S) {
 }
 function formV2StopCapture(S) {
   S.running = false;
+  if (S.releaseReplay) S.releaseReplay();
   if (S.source) { S.source.stop(); S.source = null; }
   formV2StopRec(S);
   const st = S.stream;
@@ -531,7 +532,7 @@ const FORM_V2_ERRORS = {
   busy: ["カメラを始められませんでした。", "ほかのアプリがカメラを使っていると始められません。閉じてから、もう一度試してください。", ["retry", "replay", "close"]],
   unsupported: ["この端末では使えません。", "射型の記録は iOS 16.4 以降で使えます。これまでの記録と設定はそのままです。", ["close"]],
   model: ["読み取りに使うデータ（約 15.5MB）を読み込めませんでした。", "電波の届く場所で一度開くと、次からは圏外でも使えます。記録と設定はそのままです。", ["retry", "close"]],
-  file: ["動画を読み込めませんでした。", "この形式には対応していないようです。写真アプリで撮った動画（mp4・mov）を選んでください。", ["replay", "close"]],
+  file: ["動画を読み込めませんでした。", "この端末で再生できる動画を選んでください。MP4（H.264）で保存し直すと読み取れることがあります。", ["replay", "close"]],
   detect: ["読み取りが途中で止まりました。", "ここまでに読み取ったぶんは、結果を見られます。", ["analyze", "close"]],
   interrupted: ["撮影が止まりました。", "アプリが裏へ回ったので、カメラが止まりました。", ["analyze", "close"]],
   cameraLost: ["撮影が止まりました。", "カメラが止まりました（ほかのアプリがカメラを使ったときなど）。", ["analyze", "close"]],
@@ -915,10 +916,17 @@ async function formV2ShareVideo(S) {
 
 /* ---- 保存した動画を解析する（design.md 2.10）: 同じバッファ → 同じ解析器 ---- */
 function formV2PickReplay() {
-  const input = document.createElement("input");
-  input.type = "file";
-  input.accept = "video/*";
-  input.onchange = () => { const f = input.files[0]; if (f) formV2StartReplay(f); };
+  /* 選択中に一覧を描き直しても入力欄がなくならないよう、一覧の外に置く。 */
+  let input = $("#fv2File");
+  if (!input) {
+    input = document.createElement("input");
+    input.type = "file";
+    input.accept = "video/*";
+    input.id = "fv2File";
+    input.hidden = true;
+    document.body.appendChild(input);
+    bindVideoInput(input, formV2StartReplay);
+  }
   input.click();
 }
 function formV2StartReplay(file) {
@@ -928,15 +936,23 @@ function formV2StartReplay(file) {
   beginActiveWorkflow();
   S.onResize = () => { if (S.stage === "result" || S.stage === "shot") formV2Rerender(S); };
   window.addEventListener("resize", S.onResize);
-  /* アプリが裏へ回ると動画の再生が止まる。ここまでに読み取ったぶんを残して知らせる */
-  S.onHide = () => { if (document.hidden && S.stage === "reading" && S.running) formV2ReadStopped(S); };
+  /* 選択画面から戻りきる前なら、同じ動画で準備を再開する。読み取り途中のデータは消さない。 */
+  S.onHide = () => {
+    if (S.stage !== "reading") return;
+    if (document.hidden) {
+      if (S.buffer && S.buffer.n) return formV2ReadStopped(S);
+      S.token = null;
+      formV2StopCapture(S);
+      S.waitForReturn = true;
+    } else if (S.waitForReturn) formV2BeginReplay(S);
+  };
   document.addEventListener("visibilitychange", S.onHide);
   S.fileName = file.name || "";
   /* 日付は動画のファイルから（lastModified）。結果の画面で変えられる。今日の練習には紐づけない */
   const d = new Date(Number.isFinite(file.lastModified) && file.lastModified > 0 ? file.lastModified : Date.now());
   S.fileTs = d.getTime();
   S.fileDate = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-  S.fileUrl = URL.createObjectURL(file);
+  try { S.fileUrl = URL.createObjectURL(file); } catch (_) { formV2ShowError(S, "file"); return S; }
   formV2BeginReplay(S);
   return S;
 }
@@ -956,41 +972,76 @@ function formV2BeginReplay(S) {
   S.noPoseSince = NaN;
   formV2Paint(S, "reading", `${formV2TopHtml("やめる", "動画を読み込む")}
     <div class="fv2Cam bleed" id="fv2Cam"></div>
-    <section class="vsec"><div class="vsecH"><h2>読み込んでいます</h2><span class="aside" id="fv2ReadPos" data-testid="form-v2-read-pos">0:00</span></div>
+    <section class="vsec"><div class="vsecH"><h2 id="fv2ReadTitle">読み込んでいます</h2><span class="aside" id="fv2ReadPos" data-testid="form-v2-read-pos">0:00</span></div>
       <p class="fact" id="fv2ReadFact" role="status">読み取りの準備をしています（初回だけ約 15.5MB を読み込みます）。</p>
+      <button type="button" class="btn" id="fv2ReadStart" data-testid="form-v2-read-start" hidden>読み取りを始める</button>
       <p class="basis">動画を最後まで再生しながら、体の点を読み取ります。動画はこの端末の中だけで扱い、アプリの中には保存しません。利き手: ${S.hand === "left" ? "左" : "右"}（撮影の「撮り方」で変えられます）。</p>
     </section>`, () => {
     S.root.querySelector("#fv2Cam").appendChild(S.video);
     S.root.querySelector("#fv2Back").onclick = () => formV2Close(S);
   });
+  S.waitForReturn = document.hidden;
+  if (S.waitForReturn) return;
   const token = (S.token = {});
+  const active = () => !S.closed && S.token === token && S.stage === "reading";
   loadFormPose().then((lm) => {
-    if (S.closed || S.token !== token) return;
+    if (!active()) return;
     S.landmarker = lm;
     S.buffer = FormV2.makeBuffer();
     S.t0 = 0;
     S.lastT = -Infinity;
     S.lastUi = -Infinity;
     S.startedAt = S.fileTs;
-    const v = S.video;
+    const v = S.video, title = S.root.querySelector("#fv2ReadTitle");
+    const fact = S.root.querySelector("#fv2ReadFact"), start = S.root.querySelector("#fv2ReadStart");
+    let timer;
+    S.releaseReplay = () => {
+      S.releaseReplay = null;
+      S.token = null;
+      clearTimeout(timer);
+      v.onerror = v.onpause = v.onplaying = start.onclick = null;
+    };
     v.preload = "auto";
-    v.onerror = () => { if (!S.closed && S.stage === "reading") formV2ShowError(S, "file"); };
+    v.onerror = () => { if (active()) formV2ShowError(S, "file"); };
     /* 読み取りの途中で再生が止まった（最後まで行ったときの pause は除く）。読み取れたぶんを解析できるようにする */
-    v.onpause = () => { if (!S.closed && S.stage === "reading" && S.running && !v.ended) formV2ReadStopped(S); };
-    v.onloadeddata = () => {
-      if (S.closed || S.stage !== "reading" || S.token !== token || S.running) return;
+    v.onpause = () => { if (active() && S.running && !v.ended) formV2ReadStopped(S); };
+    v.onplaying = () => {
+      if (!active() || S.running) return;
+      if (!v.videoWidth || !v.videoHeight) return formV2ShowError(S, "file");
+      clearTimeout(timer);
+      start.hidden = true;
+      title.textContent = "読み取っています";
+      fact.textContent = "体の点を読み取っています。";
       wakeLock.acquire(); // 読み取りのあいだ、画面を消さない（閉じるときに手放す）
       S.running = true;
       S.source = formV2FrameSource(v, true);
       S.source.start((t) => formV2OnFrame(S, t), () => formV2Analyze(S));
-      const fact = S.root.querySelector("#fv2ReadFact");
-      if (fact) fact.textContent = "体の点を読み取っています。";
-      const p = v.play();
-      if (p && typeof p.catch === "function") p.catch(() => { if (!S.closed && S.stage === "reading") formV2ShowError(S, "file"); });
     };
+    /* 自動再生を許さない端末でも、動画を選び直さずタップで始められるようにする。 */
+    const offerStart = () => {
+      if (!active() || S.running) return;
+      clearTimeout(timer);
+      title.textContent = "再生待ち";
+      fact.textContent = "下のボタンを押すと、選んだ動画を再生して読み取ります。";
+      start.hidden = false;
+    };
+    const play = async () => {
+      start.hidden = true;
+      title.textContent = "読み込んでいます";
+      fact.textContent = "動画を開いています。";
+      clearTimeout(timer);
+      timer = setTimeout(offerStart, 8000);
+      try { await v.play(); } catch (e) {
+        if (!active() || S.running) return;
+        if (e && e.name === "NotAllowedError") offerStart();
+        else formV2ShowError(S, "file");
+      }
+    };
+    start.onclick = play;
     v.src = S.fileUrl;
     v.load();
-  }, () => { if (!S.closed && S.token === token) formV2ShowError(S, "model"); });
+    play();
+  }, () => { if (active()) formV2ShowError(S, "model"); });
 }
 function formV2ReadingTick(S, rel) {
   const pos = S.root.querySelector("#fv2ReadPos"), d = S.video.duration;

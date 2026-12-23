@@ -6,7 +6,7 @@ const ACTIVE_KEY="archeryNote.active.v1";
 const SNAP_KEY="archeryNote.snapshots.v1";
 const SNAP_SLOTS=["archeryNote.snap.0","archeryNote.snap.1","archeryNote.snap.2"];
 const SCHEMA_VER=5; /* v5: customRounds 追加のみ。migration 不要（配列補完のみ） */
-const APP_VER=137;
+const APP_VER=138;
 const TRASH_LIMIT=50;
 const IMPORT_LIMITS={sessions:10000,setups:100,sightMarks:5000,formAnalyses:1000,customRounds:100,notes:10000};
 const STORAGE_ADAPTER_VER="storage-adapter v32";
@@ -752,6 +752,31 @@ function positionToast(t){
   }else t.style.removeProperty("--record-toast-bottom");
 }
 function toast(msg,ms){ const t=$("#toast"); t.textContent=msg; positionToast(t); t.classList.add("show"); clearTimeout(t._tm); t._tm=setTimeout(()=>t.classList.remove("show"),ms||1700); }
+/* 射型と的の動画選択。端末の選択画面から戻るとき、input / change / 画面の復帰の順は決まらない。
+   ファイルが届いた時点で一度だけ渡し、同じ動画を選び直せるようにする。 */
+function bindVideoInput(input, read){
+  const stop=()=>{
+    window.removeEventListener("focus",returned);
+    document.removeEventListener("visibilitychange",returned);
+  };
+  const take=()=>{
+    const file=input.files && input.files[0];
+    if(!file || !input.isConnected) return;
+    stop();
+    try{ read(file); }finally{ input.value=""; }
+  };
+  const returned=()=>{
+    if(document.hidden) return;
+    take();
+  };
+  input.onclick=()=>{
+    window.addEventListener("focus",returned);
+    document.addEventListener("visibilitychange",returned);
+  };
+  input.oncancel=stop;
+  input.oninput=input.onchange=take;
+  return stop;
+}
 /* ローカル日付の YYYY-MM-DD。toISOString はUTC変換のため JST 00:00-08:59 が前日になる（朝練が前日扱いになる実害） */
 function today(){ const d=new Date(); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
 /* ---------- モーダル共通（dialog 化とフォーカス管理） ---------- */

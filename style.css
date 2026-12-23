@@ -1429,6 +1429,8 @@ button.lrow.fv2Item{cursor:pointer;}
 .fv2Cam{position:relative; background:#1a2027; border-bottom:1px solid var(--rule); min-height:150px; line-height:0;}
 .fv2Video{display:block; width:100%;}
 .fv2Cam .fv2Video{max-height:40dvh; object-fit:contain;}
+#fv2ReadStart[hidden]{display:none;}
+#fv2ReadStart{margin-top:12px;}
 .fv2Cam canvas{position:absolute; inset:0; width:100%; height:100%; object-fit:contain; pointer-events:none;}
 .fv2Tag{
   position:absolute; line-height:1.5; z-index:3; top:10px; left:10px; font-size:13px; font-weight:600; color:#f2f3f5;
@@ -2585,6 +2587,10 @@ i.draw{background:var(--rule-strong);} i.hold{background:var(--ink);} i.follow{b
 .scanSweep:disabled{opacity:.7; cursor:default;}
 .scanSweep:focus-visible{outline:3px solid #fff; outline-offset:2px;}
 .scanClip{position:absolute; width:1px; height:1px; opacity:0; pointer-events:none;}
+.scanImport{flex:1 0 auto; display:flex; flex-direction:column; justify-content:center; gap:16px; padding-block:24px;}
+.scanImport p{margin:0;}
+.scanImport [role=status]{font-size:18px; font-weight:600; line-height:1.5; font-variant-numeric:tabular-nums;}
+.scanImport progress{width:100%; height:10px; accent-color:var(--accent);}
 .scanMsg{flex:none; margin:12px 0; font-size:15px; line-height:1.5; color:var(--ink);}
 .scanPicks{flex:none; display:grid; grid-template-columns:1fr 1fr; gap:8px;}
 .scanPick:last-child{grid-column:1 / -1;}
@@ -2660,7 +2666,7 @@ i.draw{background:var(--rule-strong);} i.hold{background:var(--ink);} i.follow{b
 }
 .scanFoot .btn{flex:none; width:auto; min-width:0; min-height:48px; padding:4px 12px; font-size:15px; white-space:nowrap;}
 .scanFoot #scanCommit{flex:1; font-variant-numeric:tabular-nums;}
-.scanSheet[data-stage=source] .scanFoot .btn{flex:1;}
+.scanSheet:not([data-stage=review]) .scanFoot .btn{flex:1;}
 @media (max-width:389px){
   .scanFoot{gap:4px;}
   .scanFoot .btn{padding:4px 8px; font-size:14px;}
