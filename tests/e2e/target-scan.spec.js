@@ -576,7 +576,24 @@ test("multi-photo parallax fusion combines angled shots, shows note, commits, an
   expect(errors).toEqual([]);
 });
 
-test("live moving scan HUD, capture-mode switcher, and video input work with mocked camera stream", async ({
+test("short video decodes multiple views and records the two arrow scores", async ({ page }) => {
+  const errors = await openActive(page, { faceD: 122, faceType: "single", perEnd: 6 });
+  // VP8 MediaRecorder capture of 12 synthetic frames at 100 ms intervals, no audio.
+  // makeSyntheticTargetPng: (-3, 1.5) and (9, -5.5) cm, len 64, no shadow, ang 0.55 + 0.06 * i.
+  // The compressed edge of the first shaft used to produce a second 10.
+  await page.getByTestId("super-scan").click();
+  await page.getByTestId("scan-video-input").setInputFiles("tests/fixtures/target-sweep.webm");
+  await expect(page.getByTestId("scan-review")).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId("scan-multiview-note")).toContainText("視点から統合");
+  await expect(page.locator(".scanClip")).toHaveCount(0);
+  await page.getByTestId("scan-commit").click();
+  expect(await page.evaluate(() => db.active.cur.map((a) => a.s).sort((a, b) => b - a))).toEqual([
+    10, 9,
+  ]);
+  expect(errors).toEqual([]);
+});
+
+test("live moving scan HUD and capture-mode switcher work with mocked camera stream", async ({
   page,
 }) => {
   const errors = [];

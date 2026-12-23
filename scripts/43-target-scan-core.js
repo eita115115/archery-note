@@ -1402,7 +1402,7 @@ const TargetScan = (() => {
   function mergeTracks(frames,best,sweepDeg,opts,full) {
     const { faceD,faceType,arrowR,maxArrows,expectedArrows } = opts;
     const matchR = max(2.2*arrowR,1.3), minSep = max(1.6*arrowR,0.7);
-    const candidates = [], supported = new Set(), tracks = [];
+    const candidates = [], supported = new Set(), tracks = [], observations = new Map();
     for (const track of clusterRays(frames,matchR)) {
       const views = track.rays.length, angleSpanDeg = angleSpan(track.rays);
       const rotating = views >= 2 && angleSpanDeg >= 6;
@@ -1429,18 +1429,32 @@ const TargetScan = (() => {
       const scored = hitFromGlobal(gx,gy,faceD,faceType,arrowR);
       const lineCut = isLineCuttingFromGlobal(gx,gy,faceD,faceType,arrowR);
       const confidence = min(0.99,track.weight/views*(0.5+0.5*views/visible)+(refined ? 0.15 : 0));
-      candidates.push({ ...projected,gx,gy,...scored,spot:scored.spot,lineCut,confidence,
-        views,angleSpanDeg,parallaxConfirmed:!!refined,unoccluded:occluded > 0 });
+      const candidate = { ...projected,gx,gy,...scored,spot:scored.spot,lineCut,confidence,
+        views,angleSpanDeg,parallaxConfirmed:!!refined,unoccluded:occluded > 0 };
+      candidates.push(candidate);
+      observations.set(candidate,track.seen);
     }
     const arrows = [], warnings = best.warnings.slice();
     const cap = maxArrows || min((expectedArrows || 6)+3,12);
     for (const a of candidates.sort((a,b) => b.confidence-a.confidence || b.views-a.views)) {
-      if (arrows.some(p => separation(p,a) < minSep)) continue;
+      if (arrows.some(p => {
+        const distance = separation(p,a);
+        if (distance < minSep) return true;
+        // In low-resolution clips the two edges of a shaft can start separate
+        // tracks. Keep nearby hits seen together twice or recovered from occlusion.
+        if (a.unoccluded || a.confidence >= 0.6 || p.views < 2*a.views || distance > 1.5*matchR) return false;
+        const dx = (a.imgX-p.imgX)*best.stats.workWidth, dy = (a.imgY-p.imgY)*best.stats.workHeight;
+        if (hypot(dx,dy) > 4) return false;
+        let together = 0;
+        for (const frame of observations.get(a)) if (observations.get(p).has(frame)) together++;
+        return together < 2;
+      })) continue;
       if (arrows.length >= cap) {
         if (!warnings.includes("crowded_group")) warnings.push("crowded_group");
         break;
       }
-      arrows.push({ ...a,id:arrows.length+1 });
+      a.id = arrows.length+1;
+      arrows.push(a);
     }
     return { arrows,warnings };
   }

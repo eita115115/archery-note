@@ -6,7 +6,7 @@ const ACTIVE_KEY="archeryNote.active.v1";
 const SNAP_KEY="archeryNote.snapshots.v1";
 const SNAP_SLOTS=["archeryNote.snap.0","archeryNote.snap.1","archeryNote.snap.2"];
 const SCHEMA_VER=5; /* v5: customRounds 追加のみ。migration 不要（配列補完のみ） */
-const APP_VER=135;
+const APP_VER=136;
 const TRASH_LIMIT=50;
 const IMPORT_LIMITS={sessions:10000,setups:100,sightMarks:5000,formAnalyses:1000,customRounds:100,notes:10000};
 const STORAGE_ADAPTER_VER="storage-adapter v32";
@@ -488,8 +488,9 @@ function storeSnapshots(snaps,store){
   slots.forEach((s,i)=>{
     if(s===store.slots[i]) return;
     const key=SNAP_SLOTS[i], before=storageGetItem(key);
-    // 件数は data から復元できるので保存しない。
-    changes.push({key,before,after:s?JSON.stringify({...s,counts:undefined}):null});
+    // 同じ件数を再計算できるときだけ省略する。旧形式の控えの表示は保つ。
+    const counts=s && JSON.stringify(s.counts)!==JSON.stringify(dataCounts(s.data))?s.counts:undefined;
+    changes.push({key,before,after:s?JSON.stringify({...s,counts}):null});
   });
   // 先に小さくなる枠から書く。旧形式の目次は移行が完了するまで上書きしない。
   const growth=c=>(c.after||"").length-(c.before||"").length;
