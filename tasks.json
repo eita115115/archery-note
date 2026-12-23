@@ -1277,11 +1277,11 @@
   {
     "id": "AN-108",
     "task": "記録と分析を中心に画面を刷新し、写真・動画・動かしながらのスキャンで的から自動採点できる v136 を公開する",
-    "status": "in-progress",
-    "passes": false,
+    "status": "done",
+    "passes": true,
     "dependencies": [],
     "owner": "codex",
     "acceptance": "写真・複数写真・短い動画・ライブ入力から矢を確認し、一括記入と取り消しができる。採点規則と既存の練習データを保つ。CI 成功後に main にマージし、GitHub Pages の v136 を確認する。",
-    "evidence": "2026-12-23 公開準備。check:scan 31 scenarios、Multi-view OK: 164 exact scorer comparisons。375px 幅でオフラインの合成動画を読み取り、再読み込み後に10点と9点を確認。画面は docs/screenshots/target-scan-v136/。実機での精度は未確認。"
+    "evidence": "2026-12-23 PR #153（ae2021c）の CI 通過後に main へマージ（3d55143）。https://github.com/eita115115/archery-note/actions/runs/51272365214 の validate と deploy が成功。Pages の v136 と配布ファイル 29 件の一致を確認。check:scan 31 scenarios、Multi-view OK: 164 exact scorer comparisons。公開版の375px 幅でオフラインの合成動画を読み取り、再読み込み後に10点と9点を確認。画面は docs/screenshots/target-scan-v136/。実機での精度は未確認。"
   }
 ]
