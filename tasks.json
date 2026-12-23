@@ -1287,11 +1287,11 @@
   {
     "id": "AN-109",
     "task": "記録中に「屋外」の右の写真ボタンから点数の読み取りを開けるようにし、修正版 v137 を公開する",
-    "status": "in-progress",
-    "passes": false,
+    "status": "done",
+    "passes": true,
     "dependencies": ["AN-108"],
     "owner": "codex",
     "acceptance": "記録を再開した後と高さが小さい画面でもタップで写真の読み取りを開ける。起動時に読み取り用ファイルの取得に失敗しても再試行でき、入力済みの矢が残る。CI 通過後に main にマージし GitHub Pages の v137 を確認する。",
-    "evidence": "2026-12-23 v136 で読み取り画面の未取得による無反応、568×320 と 1024×600 での操作欄と通知の重なり、2度押しで開いてすぐ閉じる現象を再現。PR #154 の初版で check:all、lint、format:check、Chrome のソース版と配布版各541件が成功。追加修正後は写真ボタンの9件が Chromium と WebKit の両方で成功。公開前。"
+    "evidence": "2026-12-23 PR #154（eddbf47）の CI 通過後に main にマージ（5bd332e）。https://github.com/eita115115/archery-note/actions/runs/51285331357 の validate と deploy が成功。check:all、lint、format:check、Chrome のソース版と配布版各543件が成功。Pages の v137 と配布ファイル29件の一致を確認。公開 URL で写真ボタンの検査が Chromium と WebKit 各9件成功。v136 で中断し、再読み込み後の v137 で入力した1射とデモ練習3件を維持。オフラインでの写真画面と合成動画の採点も確認。"
   }
 ]
