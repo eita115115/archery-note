@@ -95,9 +95,71 @@ const SuperRangeUI = (() => {
       scheduleSave("field-mode");
     };
     $("#sxWind").onclick = () => openWindSheet(s);
-    $("#sxScan").onclick = () => {
-      if (typeof TargetScanUI !== "undefined") TargetScanUI.open();
+    $("#sxScan").onclick = (event) => openScan(s, event.currentTarget);
+  }
+  /* 起動時に通信が途切れた場合だけ、足りないファイルを取り直す。
+     待ち画面を閉じてすぐ開き直しても、同じ const を二度宣言しない。 */
+  const scanLoads = new Map();
+  function loadScanScript(name) {
+    if (scanLoads.has(name)) return scanLoads.get(name);
+    const script = document.createElement("script");
+    const pending = new Promise((resolve, reject) => {
+      script.onload = resolve;
+      script.onerror = reject;
+      script.src = `scripts/${name}.js?v=${APP_VER}&retry=${Date.now()}`;
+      document.head.appendChild(script);
+    }).finally(() => {
+      script.remove();
+      scanLoads.delete(name);
+    });
+    scanLoads.set(name, pending);
+    return pending;
+  }
+  function openScan(s, button) {
+    if (document.querySelector(".scanSheet, .scanStart")) return;
+    const hasUI = () => typeof TargetScanUI !== "undefined" && typeof TargetScanUI.open === "function";
+    const hasCore = () => typeof TargetScan !== "undefined" && typeof TargetScan.analyzeImage === "function";
+    if (hasUI() && hasCore()) {
+      TargetScanUI.open();
+      return;
+    }
+    const ovl = document.createElement("div");
+    ovl.className = "ovl";
+    ovl.innerHTML = `<div class="sheet confirmSheet scanStart">
+      <h3>写真から点数を読み取る</h3>
+      <p class="confirmMsg" role="status"></p>
+      <div class="btnRow">
+        <button type="button" class="btn ghost" id="scanBack">記録に戻る</button>
+        <button type="button" class="btn" id="scanRetry">もう一度試す</button>
+      </div>
+    </div>`;
+    const status = ovl.querySelector('[role="status"]'), retry = ovl.querySelector("#scanRetry");
+    const prepare = async () => {
+      retry.disabled = true;
+      status.textContent = "写真の読み取りを準備しています。";
+      try {
+        await Promise.all([
+          hasUI() || loadScanScript("58-target-scan-ui"),
+          hasCore() || loadScanScript("43-target-scan-core"),
+        ]);
+      } catch (_) { /* 取得できなかったファイルだけ、次のタップで再試行する */ }
+      if (!ovl.isConnected) return;
+      if (!button.isConnected || db.active !== s) {
+        closeModal(ovl);
+        return;
+      }
+      if (!hasUI() || !hasCore()) {
+        status.textContent = "写真の読み取りを準備できませんでした。記録はそのままです。通信を確かめて、もう一度試してください。";
+        retry.disabled = false;
+        return;
+      }
+      closeModal(ovl);
+      TargetScanUI.open();
     };
+    ovl.querySelector("#scanBack").onclick = () => closeModal(ovl);
+    retry.onclick = prepare;
+    openModal(ovl, { escapeTarget: "#scanBack" });
+    prepare();
   }
   function drawGhost(s) {
     const layer = $("#sxGhostLayer");

@@ -276,6 +276,160 @@ async function uploadScanPng(page, buffer, name = "target.png") {
   await expect(page.locator("#scanBusy")).toBeHidden({ timeout: 10000 });
 }
 
+test.describe("recording photo button", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test("tap after placing an arrow and resuming can select a photo even without camera access", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(globalThis.navigator, "mediaDevices", { value: undefined });
+    });
+    const errors = await openActive(page);
+    await page.locator("#tgmain").tap();
+    const first = await page.evaluate(() => db.active.cur);
+    expect(first).toHaveLength(1);
+    await page.getByTestId("active-pause").tap();
+    await page.getByTestId("record-resume").tap();
+    const photo = page.getByTestId("super-scan");
+    await expect(photo.getByText("写真")).toBeVisible();
+    await photo.getByText("写真").tap();
+    await expect(page.locator("#scanEnd")).toContainText("残り 5射");
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.getByTestId("scan-file-input").tap(),
+    ]);
+    await chooser.setFiles({
+      name: "partial.png",
+      mimeType: "image/png",
+      buffer: makeSyntheticTargetPng({ arrows: [{ gx: 2, gy: 1, ang: 0.75 }] }),
+    });
+    await expect(page.getByTestId("scan-review")).toBeVisible();
+    await page.getByTestId("scan-commit").tap();
+    const recorded = await page.evaluate(() => db.active.cur);
+    expect(recorded[0]).toEqual(first[0]);
+    expect(recorded[1].src).toBe("scan");
+    await page.getByTestId("active-restore").tap();
+    expect(await page.evaluate(() => db.active.cur)).toEqual(first);
+    expect(errors).toEqual([]);
+  });
+
+  test("short landscape screen keeps the whole photo button above the action bar", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 568, height: 320 });
+    const errors = await openActive(page);
+    const photo = page.getByTestId("super-scan");
+    const box = await photo.boundingBox();
+    // Tap the actual screen position without Playwright scrolling a covered button into view.
+    expect(box.y + box.height).toBeLessThanOrEqual(
+      (await page.getByTestId("active-action-dock").boundingBox()).y,
+    );
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(page.getByTestId("target-scan-sheet")).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+
+  test("the undo notice stays above the photo button on a wide, short screen", async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 600 });
+    const errors = await openActive(page);
+    await page.locator("#tgmain").tap();
+    await page.getByTestId("active-undo").tap();
+    const notice = page.locator("#recUndoBar");
+    await expect(notice).toBeVisible();
+    const banner = await notice.boundingBox();
+    const photo = await page.getByTestId("super-scan").boundingBox();
+    expect(banner.y + banner.height).toBeLessThanOrEqual(photo.y);
+    await page.touchscreen.tap(photo.x + photo.width / 2, photo.y + 5);
+    await expect(page.getByTestId("target-scan-sheet")).toBeVisible();
+    await page.getByTestId("scan-close").tap();
+    await page.getByTestId("active-restore").tap();
+    expect(await page.evaluate(() => db.active.cur)).toHaveLength(1);
+    expect(errors).toEqual([]);
+  });
+
+  for (const part of ["58-target-scan-ui", "43-target-scan-core"]) {
+    test(`a tap recovers a missing ${part} without reloading the recording`, async ({ page }) => {
+      let requests = 0;
+      await page.route(`**/scripts/${part}.js*`, (route) =>
+        ++requests === 1
+          ? route.fulfill({ contentType: "application/javascript", body: "" })
+          : route.continue(),
+      );
+      const errors = await openActive(page, { inputMode: "score" });
+      await page.getByTestId("score-key-9").tap();
+      const first = await page.evaluate(() => db.active.cur);
+      await page.getByTestId("super-scan").tap();
+      await expect(page.getByTestId("scan-file-input")).toBeEnabled();
+      await page.getByTestId("scan-close").tap();
+      await page.getByTestId("super-scan").tap();
+      await expect(page.getByTestId("scan-file-input")).toBeEnabled();
+      expect(requests).toBe(2);
+      expect(await page.evaluate(() => db.active.cur)).toEqual(first);
+      expect(errors).toEqual([]);
+    });
+  }
+
+  test("failed retry offers a way back and a new attempt without losing arrows", async ({
+    page,
+  }) => {
+    let requests = 0;
+    await page.route("**/scripts/58-target-scan-ui.js*", (route) =>
+      ++requests < 3 ? route.abort("failed") : route.continue(),
+    );
+    const errors = await openActive(page);
+    await page.locator("#tgmain").tap();
+    const first = await page.evaluate(() => db.active.cur);
+    await page.getByTestId("super-scan").tap();
+    const retry = page.getByRole("button", { name: "もう一度試す" });
+    await expect(retry).toBeVisible();
+    await expect(page.getByRole("button", { name: "記録に戻る" })).toBeVisible();
+    await retry.tap();
+    await expect(page.getByTestId("scan-file-input")).toBeEnabled();
+    await page.getByTestId("scan-close").tap();
+    expect(await page.evaluate(() => db.active.cur)).toEqual(first);
+    expect(errors.filter((e) => e.startsWith("pageerror:"))).toEqual([]);
+  });
+
+  test("returning to the record while loading never starts the camera later", async ({ page }) => {
+    let release;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    let requests = 0;
+    await page.route("**/scripts/58-target-scan-ui.js*", async (route) => {
+      if (++requests === 1)
+        return route.fulfill({ contentType: "application/javascript", body: "" });
+      await gate;
+      await route.continue();
+    });
+    await page.addInitScript(() => {
+      globalThis.cameraRequests = 0;
+      Object.defineProperty(globalThis.navigator, "mediaDevices", {
+        value: {
+          getUserMedia: async () => {
+            globalThis.cameraRequests++;
+            throw new Error("camera unavailable");
+          },
+        },
+      });
+    });
+    const errors = await openActive(page);
+    const photo = page.getByTestId("super-scan");
+    await photo.tap();
+    await page.getByRole("button", { name: "記録に戻る" }).tap();
+    release();
+    await page.waitForFunction(() => typeof TargetScanUI !== "undefined");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await page.evaluate(() => globalThis.cameraRequests)).toBe(0);
+    await photo.tap();
+    await expect(page.getByTestId("scan-file-input")).toBeEnabled();
+    expect(await page.evaluate(() => globalThis.cameraRequests)).toBe(1);
+    expect(requests).toBe(2);
+    expect(errors).toEqual([]);
+  });
+});
+
 test("WA 122cm scan, pin edit with loupe, alignment rescan, commit, batch undo, and zero storage bloat", async ({
   page,
 }) => {
